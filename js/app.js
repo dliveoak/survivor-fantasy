@@ -46,7 +46,10 @@
       })),
       scoring: { ...SF.scoring.defaults(), ...(L.scoring || {}) },
       settings: { totalEpisodes: null, mergeAt: null, sims: 20000, ...(L.settings || {}) },
-      adjustments: (L.adjustments || []).filter(Boolean),
+      adjustments: (L.adjustments || []).filter(Boolean).map((a) => ({
+        cid: a.cid || null, team: Number.isInteger(a.team) ? a.team : null,
+        ep: Number(a.ep) || null, pts: Number(a.pts) || 0, note: a.note || '',
+      })),
     };
   }
 
@@ -116,7 +119,19 @@
     App.castPts = {};
     for (const c of S.castaways) App.castPts[c.id] = SF.scoring.castawayTotal(App.evByC[c.id]);
     App.teams = L.players.map((p, i) => {
-      const result = SF.scoring.scoreTeam(p, App.ctx, App.evByC, Math.max(1, S.lastEp));
+      const nEps = Math.max(1, S.lastEp);
+      const result = SF.scoring.scoreTeam(p, App.ctx, App.evByC, nEps);
+      // commissioner adjustments aimed straight at this player
+      result.teamAdj = [];
+      for (const a of L.adjustments) {
+        if (a.team !== i || !Number(a.pts)) continue;
+        const pts = Number(a.pts), ep = Math.min(Math.max(1, Number(a.ep) || nEps), nEps);
+        result.total += pts;
+        result.byEp[ep] += pts;
+        const cat = pts < 0 ? 'penalties' : 'adjustments';
+        result.byCat[cat] = (result.byCat[cat] || 0) + pts;
+        result.teamAdj.push({ ...a, pts, ep });
+      }
       return { ...p, idx: i, color: SF.charts.seriesColor(i), result };
     });
     const totals = App.teams.map((t) => t.result.total);
@@ -220,7 +235,8 @@
     let cls = role === 'backup' ? 'backup' : '';
     if (role === 'backup') {
       if (t.result.activeFrom != null) tag = `<span class="tag live" title="Active since episode ${t.result.activeFrom}">LIVE</span>`;
-      else { tag = `<span class="tag" title="Backup — activates after the merge when a starter leaves">BK</span>`; cls += ' bench'; }
+      else if (t.result.voided) { tag = `<span class="tag void" title="Void — all three starters made the merge">VOID</span>`; cls += ' bench void'; }
+      else { tag = `<span class="tag" title="Backup — joins at the merge if a starter is already gone; void if all three make the merge">BK</span>`; cls += ' bench'; }
     }
     return `<div class="pick ${cls} ${out ? 'out' : ''}" style="--tc:${tribeColor(c)}" title="${esc(c.full)} — ${esc(castStatus(c).text)}">
       <div class="ph">${photo(c)}</div>${tag}
@@ -249,9 +265,10 @@
         if (t.result.activeFrom != null) {
           const trig = byId(t.result.trigger);
           roleTxt = `Backup · live from Ep ${t.result.activeFrom}${trig ? ` (for ${esc(trig.name)})` : ''}`;
-        } else roleTxt = S.finished || App.ctx.mergeEp != null ? 'Backup · on the bench' : 'Backup · waits for merge';
+        } else if (t.result.voided) roleTxt = 'Backup · void (all 3 starters made the merge)';
+        else roleTxt = 'Backup · decided at the merge';
       }
-      const bench = x.role === 'backup' && x.benchPts ? `<div class="muted">${x.benchPts} pts earned on the bench (not counted)</div>` : '';
+      const bench = x.role === 'backup' && x.benchPts ? `<div class="muted">${x.benchPts} pts ${t.result.voided ? 'earned, but the backup is void' : 'earned on the bench'} (not counted)</div>` : '';
       return `<tr>
         <td><div class="who" style="--tc:${tribeColor(c)}">${photo(c)}<div><b>${esc(c.name)}</b><div class="muted">${roleTxt}</div></div></div></td>
         <td><span class="status ${st.cls}">${esc(st.text)}</span></td>
@@ -260,8 +277,11 @@
     }).join('');
     const cats = CATEGORIES.filter((k) => t.result.byCat[k.key]).map((k) =>
       `<span class="chip ${t.result.byCat[k.key] < 0 ? 'neg' : 'pos'}"><span class="swatch" style="--c:${CAT_COLORS[k.key]};display:inline-block;width:8px;height:8px;margin-right:4px"></span>${k.label} <b>${signed(t.result.byCat[k.key])}</b></span>`).join('');
+    const adjRow = t.result.teamAdj?.length ? `<tr><td><b>Commissioner adjustments</b></td><td></td>
+        <td>${t.result.teamAdj.map((a) => `<span class="chip ${a.pts < 0 ? 'neg' : 'pos'}">Ep ${a.ep}${a.note ? ' · ' + esc(a.note) : ''} <b>${signed(a.pts)}</b></span>`).join('')}</td>
+        <td class="num"><b>${sum(t.result.teamAdj.map((a) => a.pts))}</b></td></tr>` : '';
     return `<div style="margin-top:12px">${cats}</div>
-      <table class="tbl" style="margin-top:10px"><thead><tr><th>Castaway</th><th>Status</th><th>Scoring</th><th class="num">Pts</th></tr></thead><tbody>${rows}</tbody></table>`;
+      <table class="tbl" style="margin-top:10px"><thead><tr><th>Castaway</th><th>Status</th><th>Scoring</th><th class="num">Pts</th></tr></thead><tbody>${rows}${adjRow}</tbody></table>`;
   }
 
   function renderStandings() {
@@ -285,7 +305,7 @@
         <div class="kpi"><div class="label">League leader</div><div class="value">${esc(leader.name)}</div>
           <div class="note">${leader.result.total} pts${second ? ` · ${leader.result.total - second.result.total >= 0 ? '+' : ''}${leader.result.total - second.result.total} over ${esc(second.name)}` : ''}</div></div>
         <div class="kpi"><div class="label">Castaways left</div><div class="value">${App.ctx.alive.size}<span style="font-size:22px;color:var(--text-2)"> / ${S.castaways.length}</span></div>
-          <div class="note">${merge ? `Merged in Ep ${merge}${mergeTribe ? ' · ' + esc(mergeTribe) : ''}` : 'Pre-merge — backups are locked'}</div></div>
+          <div class="note">${merge ? `Merged in Ep ${merge}${mergeTribe ? ' · ' + esc(mergeTribe) : ''}` : 'Pre-merge — backups decided at the merge'}</div></div>
         <div class="kpi"><div class="label">Top fantasy castaway</div><div class="value">${esc(mvp?.name || '—')}</div>
           <div class="note">${mvp ? App.castPts[mvp.id] + ' pts' : ''}</div>${mvp ? photo(mvp, 'kpi-photo') : ''}</div>
         <div class="kpi"><div class="label">Title favorite</div><div class="value">${fav ? esc(fav.name) : App.simRunning ? '…' : '—'}</div>
@@ -591,6 +611,45 @@
       `<option value="${c.id}" ${c.id === selected ? 'selected' : ''}>${esc(c.name)}${c.last && c.last !== c.name ? ' ' + esc(c.last) : ''}${c.elimEp != null ? ` (out Ep ${c.elimEp})` : ''}</option>`).join('');
   }
 
+  function adjTargetOptions(a) {
+    const players = App.league.players.map((p, i) => `<option value="p:${i}" ${a.team === i ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+    const cast = [...App.S.castaways].sort((x, y) => x.name.localeCompare(y.name)).map((c) =>
+      `<option value="c:${c.id}" ${a.cid === c.id ? 'selected' : ''}>${esc(c.name)}${c.last && c.last !== c.name ? ' ' + esc(c.last) : ''}</option>`).join('');
+    return `<option value="">— choose a castaway or player —</option><optgroup label="Players (adds to their total)">${players}</optgroup><optgroup label="Castaways">${cast}</optgroup>`;
+  }
+
+  /* Plain-language check of what an adjustment will do, so nothing is silently ignored. */
+  function adjStatus(a) {
+    const pts = Number(a.pts);
+    const warn = (t) => `<span class="warnline">⚠ ${esc(t)}</span>`;
+    if (a.team == null && !a.cid) return warn('Not counted yet — choose who it applies to.');
+    if (!pts) return warn('Not counted yet — enter a points value.');
+    const nEps = Math.max(1, App.S.lastEp);
+    const ep = Number(a.ep) || nEps;
+    if (a.team != null) {
+      const p = App.league.players[a.team];
+      return p ? `<span class="ok">✓ ${signed(pts)} to ${esc(p.name)} in Ep ${Math.min(ep, nEps)}</span>` : warn('That player is no longer in the league.');
+    }
+    const c = byId(a.cid);
+    if (!c) return warn('That castaway is not in this season.');
+    const hits = [], misses = [];
+    for (const t of App.teams) {
+      if ((t.picks || []).includes(a.cid)) hits.push(t.name);
+      else if (t.backup === a.cid) {
+        if (t.result.activeFrom != null && ep >= t.result.activeFrom) hits.push(t.name + ' (backup)');
+        else misses.push(t.result.voided ? `${t.name}'s backup is void` : `${t.name}'s backup isn't active${t.result.activeFrom != null ? ` until Ep ${t.result.activeFrom}` : ' yet'}`);
+      }
+    }
+    if (!hits.length) return warn(`${c.name}'s points change, but no player's score does: ${misses.length ? misses.join('; ') : 'nobody drafted them'}.`);
+    return `<span class="ok">✓ ${signed(pts)} to ${esc(c.name)} — counts for ${esc(hits.join(', '))}</span>${misses.length ? ` <span class="muted">(${esc(misses.join('; '))})</span>` : ''}`;
+  }
+  function refreshAdjStatus() {
+    App.league.adjustments.forEach((a, i) => {
+      const el = document.querySelector(`[data-adj-status="${i}"]`);
+      if (el) el.innerHTML = adjStatus(a);
+    });
+  }
+
   function renderSetup() {
     const S = App.S, L = App.league, el = $('#view-setup');
     const seasonOpts = [`<option value="auto" ${L.season === 'auto' ? 'selected' : ''}>Current season (auto) — ${esc(App.seasons[0]?.name || '')}</option>`]
@@ -625,7 +684,7 @@
         <div class="row"><h2>Players &amp; Picks</h2><span class="spacer"></span>
           <span class="muted">Players</span>
           <div class="stepper"><button id="pl-minus" aria-label="Remove player">−</button><span>${L.players.length}</span><button id="pl-plus" aria-label="Add player">+</button></div></div>
-        <div class="sub">Each player drafts three castaways plus one backup. The backup starts scoring only after the merge, the moment one of the three starters is gone (if a starter left before the merge, the backup joins at the merge).</div>
+        <div class="sub">Each player drafts three castaways plus one backup. If a starter has already left the game when the merge happens, the backup joins at the merge. If all three starters make the merge, the backup is void.</div>
         <div id="players">${L.players.map((p, i) => `
           <div class="player-row">
             <div class="pnum">${i + 1}</div>
@@ -652,14 +711,17 @@
           </div>
           <div class="card">
             <div class="row"><h2>Manual Adjustments</h2><span class="spacer"></span><button class="btn ghost small" id="adj-add">+ Add</button></div>
-            <div class="sub">For anything the dataset misses or your league rules differently. Applies to the castaway (and whoever drafted them).</div>
+            <div class="sub">For anything the dataset misses or your league rules differently. Aim it at a castaway (it counts for whoever has them active) or straight at a player.</div>
             <div id="adjs" style="margin-top:10px">${L.adjustments.map((a, i) => `
-              <div class="row" style="margin-bottom:8px">
-                <select data-adj="${i}" data-f="cid" style="flex:2">${castOptions(a.cid)}</select>
-                <input data-adj="${i}" data-f="ep" type="number" min="1" value="${a.ep || ''}" placeholder="Ep" style="width:70px">
-                <input data-adj="${i}" data-f="pts" type="number" value="${a.pts || ''}" placeholder="Pts" style="width:80px">
-                <input data-adj="${i}" data-f="note" value="${esc(a.note || '')}" placeholder="Note" style="flex:3">
-                <button class="btn ghost small" data-adj-del="${i}">✕</button>
+              <div class="adj">
+                <label class="field">Applies to<select data-adj="${i}" data-f="target">${adjTargetOptions(a)}</select></label>
+                <div class="adj-nums">
+                  <label class="field">Episode<input data-adj="${i}" data-f="ep" type="number" min="1" value="${a.ep || ''}"></label>
+                  <label class="field">Points<input data-adj="${i}" data-f="pts" type="number" step="1" value="${a.pts || ''}" placeholder="e.g. 5 or -3"></label>
+                  <label class="field adj-note">Note<input data-adj="${i}" data-f="note" value="${esc(a.note || '')}" placeholder="Why?"></label>
+                  <button class="btn ghost small" data-adj-del="${i}" title="Remove adjustment">✕</button>
+                </div>
+                <div class="adj-status" data-adj-status="${i}">${adjStatus(a)}</div>
               </div>`).join('') || '<div class="muted">No adjustments.</div>'}</div>
           </div>
           ${App.mode === 'local' ? `<div class="card">
@@ -785,7 +847,7 @@
     });
   }
 
-  const commit = debounce(() => { saveLeague(); recompute(); renderHeader(); runSimQuiet(); }, 350);
+  const commit = debounce(() => { saveLeague(); recompute(); renderHeader(); refreshAdjStatus(); runSimQuiet(); }, 350);
   function runSimQuiet() { App.sim = null; clearTimeout(runSimQuiet.t); runSimQuiet.t = setTimeout(runSim, 400); }
   function touched() { App.league.demo = false; commit(); }
 
@@ -798,12 +860,14 @@
       await loadData(L.season, false);
     });
     $('#pl-plus').addEventListener('click', () => { if (L.players.length < 20) { L.players.push(blankPlayer(L.players.length)); touched(); recompute(); renderSetup(); } });
-    $('#pl-minus').addEventListener('click', () => { if (L.players.length > 1) { L.players.pop(); touched(); recompute(); renderSetup(); } });
+    $('#pl-minus').addEventListener('click', () => { if (L.players.length > 1) { L.players.pop(); const gone = L.players.length; L.adjustments = L.adjustments.filter((a) => a.team !== gone); touched(); recompute(); renderSetup(); } });
     $$('[data-del]', el).forEach((b) => b.addEventListener('click', () => {
       const i = Number(b.dataset.del);
       if (L.players.length <= 1) return;
       if (!confirm(`Remove ${L.players[i].name} from the league?`)) return;
-      L.players.splice(i, 1); touched(); recompute(); renderSetup();
+      L.players.splice(i, 1);
+      L.adjustments = L.adjustments.filter((a) => a.team !== i).map((a) => (a.team > i ? { ...a, team: a.team - 1 } : a));
+      touched(); recompute(); renderSetup();
     }));
     $$('[data-name]', el).forEach((inp) => inp.addEventListener('input', () => { L.players[Number(inp.dataset.name)].name = inp.value; touched(); }));
     $$('select[data-p]', el).forEach((sel) => sel.addEventListener('change', () => {
@@ -816,10 +880,17 @@
     $('#sc-reset').addEventListener('click', () => { L.scoring = SF.scoring.defaults(); touched(); renderSetup(); });
     $('#set-eps').addEventListener('change', (e) => { L.settings.totalEpisodes = Number(e.target.value) || null; touched(); });
     $('#set-merge').addEventListener('change', (e) => { L.settings.mergeAt = Number(e.target.value) || null; touched(); });
-    $('#adj-add').addEventListener('click', () => { L.adjustments.push({ cid: null, ep: App.S.lastEp || 1, pts: 0, note: '' }); saveLeague(); renderSetup(); });
+    $('#adj-add').addEventListener('click', () => { L.adjustments.push({ cid: null, team: null, ep: App.S.lastEp || 1, pts: 0, note: '' }); saveLeague(); renderSetup(); });
     $$('[data-adj]', el).forEach((inp) => inp.addEventListener(inp.tagName === 'SELECT' ? 'change' : 'input', () => {
       const a = L.adjustments[Number(inp.dataset.adj)];
       const f = inp.dataset.f;
+      if (f === 'target') {
+        const [kind, val] = (inp.value || ':').split(':');
+        a.cid = kind === 'c' ? val : null;
+        a.team = kind === 'p' ? Number(val) : null;
+        App.league.demo = false; saveLeague(); recompute(); refreshAdjStatus(); runSimQuiet();
+        return;
+      }
       a[f] = f === 'ep' || f === 'pts' ? Number(inp.value) || 0 : inp.value || null;
       touched();
     }));
@@ -867,10 +938,10 @@
           <ul>
             <li>Every player drafts <b>three castaways</b> and <b>one backup</b>. The number of players is adjustable in League Setup.</li>
             <li>Starters score from day one until they leave the game. Points they banked before leaving stay on the board.</li>
-            <li>The backup is substituted in when one of the three starters is voted off — but <b>only after the merge</b>:
-              <ul><li>If a starter is voted off after the merge, the backup counts from the following episode on.</li>
-              <li>If a starter was already gone before the merge, the backup joins at the merge episode (and collects the Makes Merge bonus if they made it).</li></ul></li>
-            <li>Only one substitution happens. Points the backup earns while still on the bench don't count.</li>
+            <li>The backup is decided <b>at the merge</b>:
+              <ul><li>If one of the three starters has already been voted off (or left) before the merge, the backup joins at the merge episode and counts from then on, including the Makes Merge bonus if they made it.</li>
+              <li>If <b>all three starters are still in the game at the merge</b>, the backup is <b>void</b> for the rest of the season — later boots don't bring them in.</li></ul></li>
+            <li>Only one substitution happens. Points the backup earns before joining, or while void, don't count.</li>
             <li>"Play Idol" earns the base points plus one per vote that the idol negates. The points go to the castaway who played it, even if they played it for someone else.</li>
           </ul></div>
         <div class="card"><h2>How Events Are Read from the Data</h2>

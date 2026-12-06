@@ -18,6 +18,12 @@ create index if not exists leagues_owner_idx on public.leagues (owner);
 
 alter table public.leagues enable row level security;
 
+-- Newer Supabase projects don't grant table access to API roles automatically.
+-- Signed-in users get table access; the row-level policies below still limit them to their own leagues.
+-- Signed-out visitors get no table access at all and read leagues only through get_league().
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on public.leagues to authenticated;
+
 -- Commissioners see and manage only their own leagues.
 drop policy if exists "owners read own leagues" on public.leagues;
 create policy "owners read own leagues" on public.leagues

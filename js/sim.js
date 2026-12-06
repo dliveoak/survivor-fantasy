@@ -114,7 +114,7 @@ SF.sim = (() => {
       const b = t.backup;
       if (b && ctx.alive.has(b) && !aliveStarters.includes(b)) {
         const active = t.result.activeFrom != null;
-        const canActivate = merged ? aliveStarters.length > 0 : starters.length > 0;
+        const canActivate = !merged; // after the merge an inactive backup is void
         if (active || canActivate) live += 1;
       }
       return {
@@ -191,6 +191,7 @@ SF.sim = (() => {
     const teamInfo = teams.map((t) => ({
       starters: (t.picks || []).filter(Boolean).map((c) => idx[c]).filter((x) => x != null),
       backup: t.backup != null ? idx[t.backup] : null,
+      nStarters: (t.picks || []).filter(Boolean).length,
       activeFrom: t.result.activeFrom, // real episode number, or null
     }));
 
@@ -317,20 +318,13 @@ SF.sim = (() => {
         if (T.backup != null && ctx.alive.has(ids[T.backup])) {
           let fromK = null;
           if (T.activeFrom != null) fromK = 0; // already active: every future episode counts
-          else {
-            const mK = ctx.mergeEp != null ? -1 : simMergeK;
-            if (mK != null) {
-              for (const ci of T.starters) {
-                const realOut = ctx.elimEp[ids[ci]] != null;
-                const ek = realOut ? -2 : elimK[ci];
-                let cand = null;
-                if (realOut) cand = mK; // a starter went out before the merge → backup joins at the merge
-                else if (ek >= 0) cand = (mK >= 0 && ek < mK) ? mK : ek + 1;
-                if (cand != null && (fromK == null || cand < fromK)) fromK = cand;
-              }
-              if (fromK != null && fromK < 0) fromK = 0;
-            }
-          }
+          else if (ctx.mergeEp == null && simMergeK != null) {
+            // Not merged yet in reality: the backup joins at the simulated merge only if a starter is
+            // gone by then; if all three starters make the merge, the backup is void.
+            const goneBefore = T.nStarters < 3 || T.starters.some((ci) =>
+              ctx.elimEp[ids[ci]] != null || (elimK[ci] >= 0 && elimK[ci] < simMergeK));
+            if (goneBefore) fromK = simMergeK;
+          } // already merged and not active → void: the backup never counts
           if (fromK != null) for (let k = fromK; k < nK; k++) tot += pts[T.backup * nK + k];
         }
         simTotals[ti] = tot;

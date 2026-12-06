@@ -1,5 +1,5 @@
 /* Fantasy scoring: turns the season's raw tables into point events, then scores each team
- * (3 starters + 1 backup, backup activates only after the merge). */
+ * (3 starters + 1 backup; the backup joins at the merge only if a starter is already gone). */
 SF.scoring = (() => {
   const RULES = [
     { key: 'tribeImmunity', label: 'Tribe Immunity Win', pts: 3, cat: 'challenges' },
@@ -146,19 +146,17 @@ SF.scoring = (() => {
 
   function castawayTotal(evs) { return (evs || []).reduce((a, e) => a + e.pts, 0); }
 
-  /* When does a team's backup start counting? Returns {activeFrom, trigger, reason} */
+  /* When does a team's backup start counting?
+   * League rule: the backup only ever subs in at the merge, for a starter who was already gone.
+   * If all three starters are still in the game at the merge, the backup is void for the season.
+   * Returns {activeFrom, trigger, preMerge, voided}. Before the merge nothing is decided yet. */
   function backupActivation(team, ctx) {
-    if (!team.backup || ctx.mergeEp == null) return { activeFrom: null, trigger: null };
+    if (!team.backup || ctx.mergeEp == null) return { activeFrom: null, trigger: null, voided: false };
     const starters = (team.picks || []).filter(Boolean);
-    let best = null;
-    for (const sid of starters) {
-      const e = ctx.elimEp[sid];
-      if (e == null) continue;
-      const preMerge = !ctx.madeMerge.has(sid);
-      const from = preMerge ? ctx.mergeEp : e + 1;
-      if (!best || from < best.activeFrom) best = { activeFrom: from, trigger: sid, preMerge };
-    }
-    return best || { activeFrom: null, trigger: null };
+    const goneBefore = starters.find((sid) => ctx.elimEp[sid] != null && !ctx.madeMerge.has(sid));
+    if (goneBefore) return { activeFrom: ctx.mergeEp, trigger: goneBefore, preMerge: true, voided: false };
+    if (starters.length < 3) return { activeFrom: ctx.mergeEp, trigger: null, preMerge: true, voided: false }; // an empty starter slot
+    return { activeFrom: null, trigger: null, voided: true };
   }
 
   /* Score a team. Returns totals, per-episode points, per-category, per-castaway contributions. */
@@ -186,7 +184,7 @@ SF.scoring = (() => {
       total += pts;
       contrib.push({ cid, role, pts, benchPts, events: counted });
     }
-    return { total, byEp, byCat, contrib, activeFrom: act.activeFrom, trigger: act.trigger, triggerPreMerge: act.preMerge };
+    return { total, byEp, byCat, contrib, activeFrom: act.activeFrom, trigger: act.trigger, triggerPreMerge: act.preMerge, voided: !!act.voided };
   }
 
   return { RULES, RULE, CATEGORIES, defaults, context, events, byCastaway, castawayTotal, backupActivation, scoreTeam };

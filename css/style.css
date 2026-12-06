@@ -301,3 +301,17 @@ fieldset.plain[disabled] .stepper button, fieldset.plain[disabled] .btn { cursor
 .league-item:hover { border-color: var(--accent); }
 .league-item.current { border-color: var(--accent); }
 #account-chip { white-space: nowrap; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- manual adjustments ---------- */
+.adj { padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); margin-bottom: 10px; }
+.adj select { width: 100%; }
+.adj-nums { display: grid; grid-template-columns: 90px 110px minmax(0, 1fr) auto; gap: 10px; align-items: end; margin-top: 10px; }
+.adj-nums input[type=number] { width: 100%; }
+.adj-nums .btn { height: 40px; }
+@media (max-width: 520px) { .adj-nums { grid-template-columns: 1fr 1fr; } .adj-note { grid-column: 1 / -1; } }
+.adj-status { margin-top: 8px; font-size: 13px; }
+.adj-status .ok { color: #4ddc63; }
+.adj-status .warnline { margin: 0; }
+
+.pick .tag.void { background: rgba(220, 60, 61, .2); color: #ff9a9a; border-color: rgba(220, 60, 61, .4); }
+.pick.void .ph img { filter: grayscale(1) brightness(.6); }
