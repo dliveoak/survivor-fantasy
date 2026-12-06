@@ -13,7 +13,7 @@ SF.data = (() => {
     'vote_history', 'advantage_movement', 'advantage_details', 'journeys', 'tribe_colours',
   ];
   const OPTIONAL = ['confessionals']; // nice to have: the site still works if these fail to load
-  const CACHE_KEY = 'sf-data-cache-v3';
+  const CACHE_KEY = 'sf-data-cache-v4';
   const TTL_MS = 3 * 60 * 60 * 1000; // re-fetch after 3 hours
 
   let raw = null; // full tables, kept in memory for season switching
@@ -124,6 +124,106 @@ SF.data = (() => {
     let best = 0, bestLL = ll(0);
     for (let b = 0.1; b <= 3.001; b += 0.1) { const v = ll(b); if (v > bestLL) { bestLL = v; best = b; } }
     return { beta: Math.round(best * 10) / 10, seasons: cases.length, gain: bestLL - ll(0) };
+  }
+
+  /* ---------- votes & threat ----------
+   * Walks one season's tribal councils in order and tracks, for every castaway, what was known going
+   * into each tribal: votes received so far, whether their last vote missed (wrong side of the vote),
+   * and how many of their original tribe are still in the game. Rows use raw survivoR field names. */
+  function walkTribals(rows, origOf, castIds, onTribal) {
+    const by = new Map();
+    for (const x of rows) {
+      if (!x.castaway_id) continue;
+      const k = `${x.order}|${x.vote_order}`;
+      if (!by.has(k)) by.set(k, []);
+      by.get(k).push(x);
+    }
+    const keys = [...by.keys()].sort((a, b) => { const [o1, v1] = a.split('|').map(Number), [o2, v2] = b.split('|').map(Number); return o1 - o2 || v1 - v2; });
+    const st = {};
+    const S = (id) => (st[id] ||= { received: 0, receivedLast: 0, cast: 0, withMajority: 0, wrongLast: false });
+    const gone = new Set();
+    for (const k of keys) {
+      const t = by.get(k);
+      const out = t[0].voted_out_id || null;
+      const voters = t.filter((x) => x.vote_id);
+      const alive = castIds.filter((id) => !gone.has(id));
+      onTribal && onTribal({ t, out, voters, alive, st: S, merged: t[0].tribe_status === 'Merged', first: t[0].vote_order === 1, event: t[0].vote_event || null, ep: t[0].episode });
+      const cnt = {};
+      for (const x of voters) cnt[x.vote_id] = (cnt[x.vote_id] || 0) + 1;
+      for (const x of t) S(x.castaway_id).receivedLast = cnt[x.castaway_id] || 0;
+      for (const id in cnt) S(id).received += cnt[id];
+      for (const x of voters) {
+        const s = S(x.castaway_id);
+        s.cast++;
+        const ok = out != null && x.vote_id === out;
+        if (ok) s.withMajority++;
+        s.wrongLast = out != null && !ok;
+      }
+      if (out) gone.add(out);
+    }
+    return st;
+  }
+  const origShare = (id, alive, origOf) => {
+    const o = origOf[id];
+    return alive.length ? alive.filter((a) => origOf[a] === o).length / alive.length : 0;
+  };
+  const THREAT_FEATURES = ['received', 'wrongLast', 'origShare'];
+  const threatX = (s, share) => [s.received, s.wrongLast ? 1 : 0, share];
+
+  /* Post-merge boot model fitted on past seasons: P(voted out) ∝ exp(b · [votes received so far,
+   * wrong side of the last vote, share of the game from your original tribe]), among the castaways
+   * at tribal without immunity. A conditional logit fitted by Newton's method with a light ridge.
+   * (Tested on past seasons: these help after the merge but not before it, so pre-merge boots stay random.) */
+  function fitThreat(r, currentSeason) {
+    const cases = [];
+    for (const sn of usSeasons(r).filter((s) => s.season < currentSeason && s.season >= 20)) {
+      const rows = r.vote_history.filter((x) => x.version_season === sn.vs);
+      const cast = r.castaways.filter((c) => c.version_season === sn.vs);
+      if (!rows.length || !cast.some((c) => c.winner)) continue;
+      const origOf = Object.fromEntries(cast.map((c) => [c.castaway_id, c.original_tribe]));
+      const ids = [...new Set(cast.map((c) => c.castaway_id))];
+      walkTribals(rows, origOf, ids, ({ t, out, voters, alive, st, merged, first, event }) => {
+        if (!merged || !first || event || voters.length < 3) return;
+        const pool = t.filter((x) => !x.immunity).map((x) => x.castaway_id);
+        const i = pool.indexOf(out);
+        if (i < 0 || pool.length < 3) return;
+        cases.push({ X: pool.map((id) => threatX(st(id), origShare(id, alive, origOf))), i });
+      });
+    }
+    const F = THREAT_FEATURES.length;
+    if (cases.length < 60) return { coef: null, tribals: cases.length };
+    const b = new Array(F).fill(0);
+    const probs = (X) => {
+      const u = X.map((x) => x.reduce((a, v, f) => a + v * b[f], 0));
+      const m = Math.max(...u);
+      const e = u.map((v) => Math.exp(v - m));
+      const z = e.reduce((a, v) => a + v, 0);
+      return e.map((v) => v / z);
+    };
+    for (let it = 0; it < 25; it++) {
+      const g = b.map((v) => -v), H = Array.from({ length: F }, (_, i) => Array.from({ length: F }, (_, j) => (i === j ? -1 : 0)));
+      for (const { X, i } of cases) {
+        const p = probs(X);
+        const m = new Array(F).fill(0);
+        X.forEach((x, k) => x.forEach((v, f) => (m[f] += p[k] * v)));
+        for (let f = 0; f < F; f++) g[f] += X[i][f] - m[f];
+        X.forEach((x, k) => { for (let f = 0; f < F; f++) for (let h = 0; h < F; h++) H[f][h] -= p[k] * (x[f] - m[f]) * (x[h] - m[h]); });
+      }
+      const step = solve(H, g);
+      for (let f = 0; f < F; f++) b[f] -= step[f];
+    }
+    let hits = 0, chance = 0;
+    for (const { X, i } of cases) { const p = probs(X); if (p.indexOf(Math.max(...p)) === i) hits++; chance += 1 / X.length; }
+    return { coef: b.map((v) => Math.round(v * 1000) / 1000), features: THREAT_FEATURES, tribals: cases.length, hits, chance: Math.round(chance) };
+  }
+  function solve(A, y) { // small dense Gaussian elimination
+    const n = y.length, M = A.map((row, i) => [...row, y[i]]);
+    for (let c = 0; c < n; c++) {
+      let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+      [M[c], M[p]] = [M[p], M[c]];
+      for (let r = 0; r < n; r++) if (r !== c) { const k = M[r][c] / M[c][c]; for (let j = c; j <= n; j++) M[r][j] -= k * M[c][j]; }
+    }
+    return M.map((row, i) => row[n] / row[i]);
   }
 
   /* Historical rates from recent completed seasons — used as priors for the simulator. */
@@ -246,7 +346,7 @@ SF.data = (() => {
       ep: x.episode, status: x.tribe_status, tribe: x.tribe, id: resolve(x.castaway_id, x.castaway),
       vote: x.vote || null, voteId: x.vote_id || null, event: x.vote_event || null, outcome: x.vote_event_outcome || null,
       nullified: !!x.nullified, tie: !!x.tie, votedOutId: resolve(x.voted_out_id, x.voted_out), order: x.order, voteOrder: x.vote_order,
-      immunity: x.immunity || null,
+      immunity: x.immunity || null, target: resolve(x.vote_id, x.vote), splitVote: x.split_vote || null,
     }));
     const advDetails = new Map(f('advantage_details').map((a) => [a.advantage_id, {
       aid: a.advantage_id, type: a.advantage_type, idol: isIdolType(a.advantage_type), conditions: a.conditions || '', location: a.location_found || '', clue: a.clue_details || '',
@@ -268,6 +368,12 @@ SF.data = (() => {
     if (confessionals.length) for (const c of castaways) edit[c.id] = editThrough(share, c.id, confThrough);
     const editShare = {}; // per-episode share, for charts
     for (const [k, v] of share) editShare[k] = Math.round(v * 100) / 100;
+
+    // Voting record so far (raw rows, ids resolved to this slice's castaways)
+    const vRows = f('vote_history').map((x) => ({ ...x, castaway_id: resolve(x.castaway_id, x.castaway), vote_id: resolve(x.vote_id, x.vote), voted_out_id: resolve(x.voted_out_id, x.voted_out) }));
+    const origOf = Object.fromEntries(castaways.map((c) => [c.id, c.tribe]));
+    const voteStats = walkTribals(vRows, origOf, castaways.map((c) => c.id));
+    for (const c of castaways) voteStats[c.id] ||= { received: 0, receivedLast: 0, cast: 0, withMajority: 0, wrongLast: false };
 
     const tribeColours = {};
     for (const t of f('tribe_colours')) tribeColours[t.tribe] = t.tribe_colour;
@@ -304,8 +410,8 @@ SF.data = (() => {
       castaways, episodes, challenges, votes, advMoves,
       advDetails: [...advDetails.values()],
       journeys, tribeColours, latestTribe, lastEp,
-      confessionals, confThrough, edit, editShare,
-      priors: { ...computePriors(r, sum.season ?? seasonNumberFromVs(vs)), edit: fitEditBeta(r, sum.season ?? seasonNumberFromVs(vs)) },
+      confessionals, confThrough, edit, editShare, voteStats,
+      priors: { ...computePriors(r, sum.season ?? seasonNumberFromVs(vs)), edit: fitEditBeta(r, sum.season ?? seasonNumberFromVs(vs)), threat: fitThreat(r, sum.season ?? seasonNumberFromVs(vs)) },
     };
   }
 
@@ -349,5 +455,5 @@ SF.data = (() => {
     }
   }
 
-  return { load, isIdolType, seasonNumberFromVs };
+  return { load, isIdolType, seasonNumberFromVs, threatX, origShare };
 })();

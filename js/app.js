@@ -45,7 +45,7 @@
         backup: p.backup || null,
       })),
       scoring: { ...SF.scoring.defaults(), ...(L.scoring || {}) },
-      settings: { totalEpisodes: null, mergeAt: null, sims: 20000, useEdit: true, ...(L.settings || {}) },
+      settings: { totalEpisodes: null, mergeAt: null, sims: 20000, useEdit: true, useThreat: true, ...(L.settings || {}) },
       adjustments: (L.adjustments || []).filter(Boolean).map((a) => ({
         cid: a.cid || null, team: Number.isInteger(a.team) ? a.team : null,
         ep: Number(a.ep) || null, pts: Number(a.pts) || 0, note: a.note || '',
@@ -156,6 +156,7 @@
           totalEpisodes: totalEpisodes(),
           mergeAt: App.league.settings.mergeAt || null,
           useEdit: App.league.settings.useEdit !== false,
+          useThreat: App.league.settings.useThreat !== false,
         });
         App.sim.ms = performance.now() - t0;
       } catch (e) { console.error(e); App.sim = null; }
@@ -381,6 +382,9 @@
       ? `<div class="row" style="margin-top:8px"><span class="chip">Win odds <b>${fmtPct(App.sim.castWin[id] || 0)}</b></span><span class="chip">Reaches final tribal <b>${fmtPct(App.sim.castFinal[id] || 0)}</b></span><span class="chip">Projected pts still to come <b>+${(App.sim.castPts[id] || 0).toFixed(1)}</b></span></div>` : '';
     const confs = (App.S.confessionals || []).filter((x) => x.id === id);
     const confHTML = confs.length ? `<div class="row" style="margin-top:8px"><span class="chip">Confessionals <b>${sum(confs.map((x) => x.n))}</b></span><span class="chip">Confessional time <b>${fmtSecs(sum(confs.map((x) => x.secs)))}</b></span>${App.S.edit?.[id] != null ? `<span class="chip">Edit <b>${App.S.edit[id].toFixed(2)}×</b> average</span>` : ''}</div>` : '';
+    const vst = App.S.voteStats?.[id];
+    const thr = threatLevels()[id];
+    const voteHTML = vst && (vst.cast || vst.received) ? `<div class="row" style="margin-top:8px"><span class="chip">Votes received <b>${vst.received}</b></span><span class="chip">Voted with the majority <b>${vst.withMajority}/${vst.cast}</b></span>${c.elimEp == null && vst.wrongLast ? '<span class="chip">Wrong side of the last vote</span>' : ''}${thr != null ? `<span class="chip">Threat <b>${thr.toFixed(2)}×</b> average</span>` : ''}</div>` : '';
     const survived = evs.filter((e) => e.key === 'episodeSurvived').length;
     $('#modal-body').innerHTML = `<div class="profile" style="--tc:${tribeColor(c)}">
       <div class="ph">${photo(c)}</div>
@@ -392,6 +396,7 @@
         <div class="row" style="margin-top:14px;align-items:baseline"><span style="font-family:var(--display);font-size:52px;line-height:1">${App.castPts[id]}</span><span class="muted">fantasy points</span></div>
         ${simLine}
         ${confHTML}
+        ${voteHTML}
         <div style="margin-top:10px">${chips(evs)}</div>
         <div class="muted" style="margin-top:8px">Drafted by: ${own.map((o) => `<b style="color:var(--text)">${esc(o.t.name)}</b>${o.role === 'backup' ? ' (backup)' : ''}`).join(', ') || 'nobody'}</div>
         <h4 style="margin:18px 0 6px;font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--text-2)">Episode log</h4>
@@ -418,6 +423,7 @@
         <label class="field" style="flex-direction:row;align-items:center">Simulations <select id="sim-n" style="width:auto">${[5000, 20000, 50000].map((v) => `<option ${v === (L.settings.sims || 20000) ? 'selected' : ''} value="${v}">${v.toLocaleString()}</option>`).join('')}</select></label>
         <label class="field" style="flex-direction:row;align-items:center">Season length <input id="sim-eps" type="number" min="${S.lastEp + 1}" max="20" value="${totalEpisodes()}"> eps</label>
         ${S.priors?.edit?.beta ? `<label class="check" title="Finalists with a bigger edit win more often, fitted on past seasons"><input type="checkbox" id="sim-edit" ${L.settings.useEdit !== false ? 'checked' : ''}> Factor in the edit</label>` : ''}
+        ${S.priors?.threat?.coef ? `<label class="check" title="After the merge, castaways who've drawn votes or been on the wrong side of a vote go home more often, fitted on past seasons"><input type="checkbox" id="sim-threat" ${L.settings.useThreat !== false ? 'checked' : ''}> Factor in the votes</label>` : ''}
         <button class="btn small" id="sim-run">${App.simRunning ? 'Simulating…' : 'Re-run'}</button></div>`}</div>`;
     if (!sim) {
       el.innerHTML = head + `<div class="card empty"><svg class="flame big pulse" viewBox="0 0 32 32"><path d="M16 2c2 6 9 9 9 17a9 9 0 0 1-18 0c0-5 3-7 4-11 1 3 2 4 3 5 1-4 0-7 2-11z"/></svg><div>Simulating the rest of the season…</div></div>`;
@@ -457,8 +463,9 @@
         <details class="method"><summary>How the odds are calculated</summary>
           <ul>
             <li><b>Hard math first.</b> For each player we compute the most points they could still score (every remaining castaway they own wins every challenge, goes on a journey, and finds and plays an idol and an advantage every episode; one fire win and the finalist places are shared across their roster) and the fewest (every one of them quits or is voted out holding an idol and an advantage). If a player's floor beats everyone else's ceiling they've <b>clinched</b> — shown as exactly 100%. Places that are out of reach show exactly 0%. Outlined cells are mathematically certain.</li>
-            <li><b>Then Monte Carlo.</b> The rest of the season is played out ${sim.nSims.toLocaleString()} times: ${sim.sched.length} more episode${sim.sched.length === 1 ? '' : 's'} (${sim.sched.map((e) => `Ep ${e.ep}: ${e.boots} boot${e.boots === 1 ? '' : 's'}`).join(', ')}), individual immunity weighted by each castaway's challenge record this season, random boots among non-immune players, idols that may be played to negate votes, fire-making at final four, and ${sim.editBeta ? '<b>a final tribal vote weighted by the edit</b>' : 'a random winner at final tribal'}.</li>
+            <li><b>Then Monte Carlo.</b> The rest of the season is played out ${sim.nSims.toLocaleString()} times: ${sim.sched.length} more episode${sim.sched.length === 1 ? '' : 's'} (${sim.sched.map((e) => `Ep ${e.ep}: ${e.boots} boot${e.boots === 1 ? '' : 's'}`).join(', ')}), individual immunity weighted by each castaway's challenge record this season, ${sim.threat ? 'boots among non-immune players weighted by voting threat after the merge (random before it)' : 'random boots among non-immune players'}, idols that may be played to negate votes, fire-making at final four, and ${sim.editBeta ? '<b>a final tribal vote weighted by the edit</b>' : 'a random winner at final tribal'}.</li>
             ${editMethodNote(sim)}
+            ${threatMethodNote(sim)}
             <li>Idol/advantage find rates, journey frequency, and reward frequency blend this season's numbers with the previous ${S.priors?.seasonsUsed || 'few'} seasons in the survivoR dataset. Backups are activated inside each simulated world exactly as the league rules say.</li>
             <li>Ties split the places they span, so every row and column sums to 100%.</li>
           </ul></details>
@@ -488,6 +495,16 @@
     if (run) run.addEventListener('click', () => runSim());
     const ed = $('#sim-edit');
     if (ed) ed.addEventListener('change', () => { App.league.settings.useEdit = ed.checked; saveLeague(); runSim(); });
+    const th = $('#sim-threat');
+    if (th) th.addEventListener('change', () => { App.league.settings.useThreat = th.checked; saveLeague(); runSim(); });
+  }
+
+  function threatMethodNote(sim) {
+    const T = App.S.priors?.threat;
+    if (!T?.coef) return '';
+    if (!sim.threat) return `<li><b>The voting model is switched off.</b> Tick "Factor in the votes" to weight post-merge boots by voting threat.</li>`;
+    const x = (v) => Math.exp(v).toFixed(1);
+    return `<li><b>Votes.</b> After the merge, who goes home is weighted by three things known before each tribal, fitted on ${T.tribals} post-merge tribals from past seasons: being on the <b>wrong side of the last vote</b> (×${x(T.coef[1])} risk), <b>votes received so far</b> (×${x(T.coef[0])} per vote), and how much of the game is from your <b>original tribe</b> (a castaway whose original tribe makes up half the game is ×${x(T.coef[2] * 0.5)} as likely to go as one with no tribemates left). In those seasons the model's top pick went home ${T.hits} times out of ${T.tribals}, against ${T.chance} by chance, so it's a real edge but a modest one. Before the merge these signals didn't help, so pre-merge boots stay random within the losing tribe.</li>`;
   }
 
   function editMethodNote(sim) {
@@ -513,7 +530,8 @@
         <div class="card"><h2>Season Superlatives</h2><div class="sub">Category leaders among all castaways</div><div id="superlatives" class="scroll-x" style="margin-top:10px"></div></div>
         <div class="card"><h2>Draft Report Card</h2><div class="sub">How each player's picks have paid off</div><div id="draft" class="scroll-x" style="margin-top:10px"></div></div>
       </div>
-      <div id="edit-section"></div>`;
+      <div id="edit-section"></div>
+      <div id="vote-section"></div>`;
 
     const eps = Array.from({ length: S.lastEp + 1 }, (_, i) => i);
     SF.charts.line($('#ch-race'), {
@@ -574,6 +592,7 @@
       })()}</tbody></table>`;
 
     renderEdit();
+    renderVotes();
 
     // draft report card
     $('#draft').innerHTML = `<table class="tbl"><thead><tr><th>Player</th><th>Best pick</th><th>Worst pick</th><th class="num">Alive</th></tr></thead><tbody>
@@ -585,6 +604,60 @@
         const face = (x) => x ? `<span class="mini-face">${photo(byId(x.cid))}${esc(byId(x.cid).name)} <span class="muted">${x.pts}</span></span>` : '—';
         return `<tr><td><span class="swatch" style="--c:${t.color};margin-right:6px"></span><b>${esc(t.name)}</b></td><td>${face(best)}</td><td>${face(worst)}</td><td class="num">${alive}/4</td></tr>`;
       }).join('')}</tbody></table>`;
+  }
+
+  /* Votes: threat board, voting records, and who votes together. */
+  function renderVotes() {
+    const S = App.S, box = $('#vote-section');
+    if (!box || !S.voteStats) return;
+    const stats = S.voteStats;
+    const alive = S.castaways.filter((c) => App.ctx.alive.has(c.id));
+    const thr = threatLevels();
+    // pairwise agreement: share of tribals both voted at where they wrote down the same name
+    const ballots = new Map(); // tribal -> {voter: target}
+    for (const v of S.votes) {
+      if (!v.id || !v.target) continue;
+      const k = `${v.order}|${v.voteOrder}`;
+      if (!ballots.has(k)) ballots.set(k, {});
+      ballots.get(k)[v.id] = v.target;
+    }
+    const agree = (a, b) => {
+      let both = 0, same = 0;
+      for (const m of ballots.values()) if (m[a] && m[b]) { both++; if (m[a] === m[b]) same++; }
+      return { both, same };
+    };
+    const order = [...alive].sort((a, b) => (a.tribe || '').localeCompare(b.tribe || '') || a.name.localeCompare(b.name));
+    const rec = [...S.castaways].filter((c) => stats[c.id].cast || stats[c.id].received)
+      .sort((a, b) => (App.ctx.alive.has(b.id) - App.ctx.alive.has(a.id)) || stats[b.id].received - stats[a.id].received);
+    box.innerHTML = `
+      <div class="grid-2" style="margin-top:20px">
+        <div class="card"><h2>Threat Board</h2><div class="sub">${S.priors?.threat?.coef ? 'How likely each remaining castaway is to be voted out at the next tribal, compared with an average castaway, from their voting record and tribe numbers (before anyone wins immunity)' : 'Not enough past-season voting data to fit the threat model'}</div><div class="chart" id="ch-threat" style="margin-top:12px"></div></div>
+        <div class="card"><h2>Who Votes Together</h2><div class="sub">How often two remaining castaways wrote down the same name at tribals they both voted at. Brighter = tighter.</div><div class="scroll-x" id="ch-blocs" style="margin-top:10px"></div></div>
+      </div>
+      <div class="card" style="margin-top:20px"><h2>Voting Records</h2><div class="sub">Every vote cast and received this season</div>
+        <div class="scroll-x" style="margin-top:10px"><table class="tbl"><thead><tr><th>Castaway</th><th class="num">Votes received</th><th class="num">Votes cast</th><th class="num">With majority</th><th>Last vote</th></tr></thead><tbody>
+        ${rec.map((c) => { const st = stats[c.id]; const out = !App.ctx.alive.has(c.id);
+          return `<tr style="${out ? 'opacity:.55' : ''}"><td><span class="mini-face" data-cast="${c.id}" style="cursor:pointer">${photo(c)}${esc(c.name)}</span></td><td class="num"><b>${st.received}</b></td><td class="num">${st.cast}</td><td class="num">${st.cast ? Math.round((100 * st.withMajority) / st.cast) + '%' : '—'}</td><td>${out ? '<span class="muted">out</span>' : st.cast ? (st.wrongLast ? '<span class="lock out">Wrong side</span>' : '<span class="lock alive">With majority</span>') : '—'}</td></tr>`; }).join('')}
+        </tbody></table></div></div>`;
+    if (S.priors?.threat?.coef) {
+      SF.charts.bars($('#ch-threat'), {
+        rows: [...alive].sort((a, b) => (thr[b.id] || 0) - (thr[a.id] || 0)).map((c) => ({
+          label: c.name, img: photo(c), value: thr[c.id] || 0, onclick: c.id,
+          sub: stats[c.id].wrongLast ? 'wrong side' : '',
+          tip: `<div class='tt-title'>${esc(c.name)}</div><div class='tt-row'>Boot risk vs. average<b>${(thr[c.id] || 0).toFixed(2)}×</b></div><div class='tt-row'>Votes received<b>${stats[c.id].received}</b></div><div class='tt-row'>Last vote<b>${stats[c.id].cast ? (stats[c.id].wrongLast ? 'Wrong side' : 'With majority') : '—'}</b></div><div class='tt-row'>Original tribe still in<b>${alive.filter((x) => x.tribe === c.tribe).length} of ${alive.length}</b></div>`,
+        })),
+        valueFmt: (v) => v.toFixed(2) + '×', color: SF.charts.SERIES[1],
+      });
+    }
+    $('#ch-blocs').innerHTML = `<table class="heat"><thead><tr><th></th>${order.map((c) => `<th title="${esc(c.name)}">${esc(c.name.slice(0, 3))}</th>`).join('')}</tr></thead><tbody>
+      ${order.map((a) => `<tr><td class="left"><span class="mini-face">${photo(a)}${esc(a.name)}</span></td>${order.map((b) => {
+        if (a.id === b.id) return '<td class="blank"></td>';
+        const { both, same } = agree(a.id, b.id);
+        if (!both) return `<td class="blank muted" data-tip="${esc(`<div class='tt-title'>${esc(a.name)} &amp; ${esc(b.name)}</div><div class='tt-row'>Never voted at the same tribal</div>`)}">–</td>`;
+        const p = same / both;
+        return `<td style="background:${SF.charts.seqColor(p)};color:${p > 0.5 ? '#fff' : 'var(--text)'}" data-tip="${esc(`<div class='tt-title'>${esc(a.name)} &amp; ${esc(b.name)}</div><div class='tt-row'>Same vote<b>${same} of ${both}</b></div>`)}">${Math.round(p * 100)}</td>`;
+      }).join('')}</tr>`).join('')}</tbody></table>`;
+    SF.charts.bindTips(box);
   }
 
   /* The edit: who the show gives confessionals to. */
@@ -647,6 +720,39 @@
   }
 
   /* ================= episode log ================= */
+  /* "Maggie 7 · Jelly 1 · Devin 1" for each vote that episode (revotes listed separately). */
+  function voteTally(ep) {
+    const groups = new Map();
+    for (const v of App.S.votes) {
+      if (v.ep !== ep || !v.target) continue;
+      const k = `${v.order}|${v.voteOrder}`;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(v);
+    }
+    return [...groups.entries()].sort().map(([k, list]) => {
+      const n = {};
+      for (const v of list) n[v.target] = (n[v.target] || 0) + 1;
+      const parts = Object.entries(n).sort((a, b) => b[1] - a[1]).map(([id, c]) => {
+        const voters = list.filter((v) => v.target === id).map((v) => byId(v.id)?.name).filter(Boolean).join(', ');
+        return `<span class="chip" title="${esc('Voted by ' + voters)}">${esc(byId(id)?.name || '?')} <b>${c}</b>${list.some((v) => v.target === id && v.nullified) ? ' (nullified)' : ''}</span>`;
+      }).join('');
+      return `<div>${k.endsWith('|1') ? '' : '<span class="muted">Revote: </span>'}${parts}</div>`;
+    }).join('');
+  }
+
+  /* Relative boot risk at the next post-merge tribal for each castaway still in, from the fitted vote model
+   * (1.0× = average). Ignores who'll win immunity. */
+  function threatLevels() {
+    const S = App.S, T = S.priors?.threat?.coef;
+    if (!T || !S.voteStats) return {};
+    const alive = S.castaways.filter((c) => App.ctx.alive.has(c.id));
+    const n = {};
+    for (const c of alive) n[c.tribe] = (n[c.tribe] || 0) + 1;
+    const w = alive.map((c) => { const st = S.voteStats[c.id]; return Math.exp(T[0] * st.received + T[1] * (st.wrongLast ? 1 : 0) + T[2] * n[c.tribe] / alive.length); });
+    const mean = w.reduce((a, b) => a + b, 0) / Math.max(1, w.length);
+    return Object.fromEntries(alive.map((c, i) => [c.id, w[i] / mean]));
+  }
+
   function renderEpisodes() {
     const S = App.S, el = $('#view-episodes');
     const evByEp = SF.util.groupBy(App.events, (e) => e.ep);
@@ -673,6 +779,7 @@
           ${sect('Left the game', boots.map((c) => `<span class="boot">${photo(c)}<span><b>${esc(c.name)}</b><small>${esc(c.result || '')}</small></span></span>`).join(''))}
           ${sect('Immunity', [tribeImm.length ? `<span class="chip">Tribe: ${tribeImm.map(esc).join(', ')}</span>` : '', winners('indivImmunity').map((c) => face(c)).join('')].join(''))}
           ${sect('Reward', [tribeRew.length ? `<span class="chip">Tribe: ${tribeRew.map(esc).join(', ')}</span>` : '', winners('indivReward').map((c) => face(c)).join('')].join(''))}
+          ${sect('The vote', voteTally(e))}
           ${sect('Idols & advantages', advLines)}
           ${sect('Journeys', journeys.map((c) => face(c)).join(''))}
           ${sect('Fire-making', fire.map((c) => face(c, ' 🔥')).join(''))}

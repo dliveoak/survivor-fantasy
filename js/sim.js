@@ -174,6 +174,13 @@ SF.sim = (() => {
     // Final tribal: P(win) ∝ edit^beta, beta fitted on past seasons (0 = a coin flip among finalists).
     const editBeta = opts.useEdit === false ? 0 : (S.priors?.edit?.beta || 0);
     const ftcW = ids.map((id) => (editBeta && S.edit?.[id] ? Math.pow(S.edit[id], editBeta) : 1));
+    // Post-merge boots: P(voted out) ∝ exp(b · [votes received, wrong side of last vote, original-tribe share]),
+    // coefficients fitted on past seasons. The voting record is frozen at today's; tribe share updates as people leave.
+    const TC = opts.useThreat === false ? null : S.priors?.threat?.coef || null;
+    const vs0 = S.voteStats || {};
+    const baseU = ids.map((id) => (TC ? TC[0] * (vs0[id]?.received || 0) + TC[1] * (vs0[id]?.wrongLast ? 1 : 0) : 0));
+    const origOf = ids.map((id) => S.castaways[idx[id]].tribe || '');
+    const threatW = new Float64Array(ids.length);
 
     // preallocated per-sim buffers
     const nC = ids.length;
@@ -222,13 +229,20 @@ SF.sim = (() => {
 
       const tribal = (pool, k, imm, idolsLive) => {
         for (const ci of pool) if (advs[ci] > 0 && rand() < R.advPlay) { advs[ci]--; add(ci, k, 'playAdvantage'); }
-        let target = pickUniform(pool);
+        const weighted = TC && merged;
+        if (weighted) {
+          const n = {};
+          for (const ci of alive) n[origOf[ci]] = (n[origOf[ci]] || 0) + 1;
+          for (const ci of pool) threatW[ci] = Math.exp(baseU[ci] + TC[2] * (n[origOf[ci]] || 0) / alive.length);
+        }
+        const pick = (arr) => (weighted ? pickWeighted(arr, (ci) => threatW[ci]) : pickUniform(arr));
+        let target = pick(pool);
         if (idolsLive && idols[target] > 0 && rand() < R.idolPlay && pool.length > 1) {
           idols[target]--;
           add(target, k, 'playIdol');
           const negated = Math.max(1, Math.round((pool.length + (imm != null ? 1 : 0)) * 0.5));
           add(target, k, 'idolVote', negated);
-          target = pickUniform(pool.filter((ci) => ci !== target));
+          target = pick(pool.filter((ci) => ci !== target));
         }
         eliminate(target, k, true);
       };
@@ -346,7 +360,7 @@ SF.sim = (() => {
     for (const id in castWin) castWin[id] /= nSims;
     for (const id in castFinal) castFinal[id] /= nSims;
     for (const id in castPts) castPts[id] /= nSims;
-    return finalize({ placeCount, totals, nSims, bnds, ranges, castWin, castFinal, castPts, teams, S, deterministic: false, remEps, sched, mergeAt, rates: R, editBeta });
+    return finalize({ placeCount, totals, nSims, bnds, ranges, castWin, castFinal, castPts, teams, S, deterministic: false, remEps, sched, mergeAt, rates: R, editBeta, threat: !!TC });
   }
 
   /* Ties split the places they span equally, so rows and columns each sum to 1. */
@@ -372,7 +386,7 @@ SF.sim = (() => {
     return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
   }
 
-  function finalize({ placeCount, totals, nSims, bnds, ranges, castWin, castFinal, castPts, teams, deterministic, remEps, sched, mergeAt, rates, editBeta }) {
+  function finalize({ placeCount, totals, nSims, bnds, ranges, castWin, castFinal, castPts, teams, deterministic, remEps, sched, mergeAt, rates, editBeta, threat }) {
     const nT = teams.length;
     const res = teams.map((t, i) => {
       const probs = Array.from(placeCount[i], (v) => v / nSims);
@@ -395,7 +409,7 @@ SF.sim = (() => {
         eliminatedFromFirst: ranges[i].best > 1,
       };
     });
-    return { teams: res, castWin, castFinal, castPts, nSims, deterministic, remEps, sched, mergeAt, rates, editBeta };
+    return { teams: res, castWin, castFinal, castPts, nSims, deterministic, remEps, sched, mergeAt, rates, editBeta, threat };
   }
 
   return { run, schedule, bounds, placeRanges, rankFractions };
