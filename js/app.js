@@ -493,8 +493,8 @@
       </div>
       <div class="card" style="margin-top:20px"><h2>Episode by Episode</h2><div class="sub">Points each player scored in each episode — darker blue is a bigger week</div><div class="scroll-x" id="ch-heat" style="margin-top:10px"></div></div>
       <div class="grid-2" style="margin-top:20px">
-        <div class="card"><h2>Season Superlatives</h2><div class="sub">Category leaders among all castaways</div><div id="superlatives" style="margin-top:10px"></div></div>
-        <div class="card"><h2>Draft Report Card</h2><div class="sub">How each player's picks have paid off</div><div id="draft" style="margin-top:10px"></div></div>
+        <div class="card"><h2>Season Superlatives</h2><div class="sub">Category leaders among all castaways</div><div id="superlatives" class="scroll-x" style="margin-top:10px"></div></div>
+        <div class="card"><h2>Draft Report Card</h2><div class="sub">How each player's picks have paid off</div><div id="draft" class="scroll-x" style="margin-top:10px"></div></div>
       </div>`;
 
     const eps = Array.from({ length: S.lastEp + 1 }, (_, i) => i);
@@ -1017,6 +1017,12 @@
       if (c) openCastaway(c.dataset.cast || c.dataset.click);
     });
     window.addEventListener('resize', debounce(() => { if (['analytics'].includes(App.tab)) renderActive(); renderHeader && App.S && renderHeader(); }, 200));
+
+    // Keep only the tab bar pinned when scrolling: the header slides up by its own height minus the tabs.
+    const pinTabs = () => { const h = document.querySelector('.hero'); if (h) h.style.top = `-${h.offsetHeight - $('#tabs').offsetHeight}px`; };
+    pinTabs();
+    window.addEventListener('resize', debounce(pinTabs, 100));
+    if (window.ResizeObserver) new ResizeObserver(pinTabs).observe(document.querySelector('.hero-inner'));
 
     window.addEventListener('hashchange', () => {
       const t = location.hash.replace('#', '');

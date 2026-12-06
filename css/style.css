@@ -315,3 +315,44 @@ fieldset.plain[disabled] .stepper button, fieldset.plain[disabled] .btn { cursor
 
 .pick .tag.void { background: rgba(220, 60, 61, .2); color: #ff9a9a; border-color: rgba(220, 60, 61, .4); }
 .pick.void .ph img { filter: grayscale(1) brightness(.6); }
+
+/* ---------- phones ---------- */
+.grid-2 > *, .grid-3 > * { min-width: 0; }
+@media (max-width: 600px) {
+  main { padding: 16px 12px; }
+  .card { padding: 16px 14px; }
+  .hero-inner { padding: 16px 14px 10px; gap: 12px; }
+  .brand { gap: 12px; }
+  h1 { font-size: 30px; }
+  .flame { width: 34px; height: 34px; }
+  .eyebrow { font-size: 11px; letter-spacing: .12em; }
+  .hero-sub { font-size: 13px; }
+  .badge { font-size: 12px; padding: 5px 10px; }
+  .data-status { gap: 8px; }
+  .tabs { padding: 0 6px; }
+  .tabs button { padding: 12px 10px; font-size: 13px; }
+  .grid-2, .grid-3 { gap: 14px; }
+  .kpis { gap: 10px; }
+  .kpi { padding: 12px 14px; }
+  .kpi .value { font-size: 30px; }
+  .kpi img.kpi-photo { width: 64px; height: 84px; }
+  .team-head { padding: 12px; gap: 10px; }
+  .rank { font-size: 28px; }
+  .cast-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .hbar { grid-template-columns: 1fr 44px; grid-template-areas: "label label" "track value"; gap: 4px 8px; }
+  .hbar-label { grid-area: label; } .hbar-track { grid-area: track; } .hbar-value { grid-area: value; }
+  .hbars { gap: 12px; }
+  .matrix { font-size: 12px; border-spacing: 2px; }
+  .matrix td.cell { min-width: 42px; }
+  .matrix td { padding: 8px 4px; }
+  .matrix td.name, .matrix th.left:first-child { position: sticky; left: 0; background: var(--surface); z-index: 1; }
+  .heat td.left { position: sticky; left: 0; background: var(--surface); z-index: 1; }
+  .tbl { font-size: 13px; }
+  .tbl th, .tbl td { padding: 8px 6px; }
+  .player-row { grid-template-columns: 1fr; }
+  .modal { padding: 8px; align-items: flex-start; }
+  .modal-card { max-height: calc(100vh - 16px); }
+  .form-grid { grid-template-columns: 1fr; }
+}
+/* iPhones zoom into any field with text under 16px; keep fields at 16px on touch screens. */
+@media (max-width: 600px) and (pointer: coarse) { input, select, textarea { font-size: 16px; } }
