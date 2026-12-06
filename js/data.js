@@ -1,0 +1,285 @@
+/* Data layer: pulls the survivoR dataset (JSON tables on GitHub) and slices out one season.
+ * Source: https://github.com/doehm/survivoR — updated episode-by-episode during a live season. */
+SF.data = (() => {
+  const { store, median, levenshtein } = SF.util;
+
+  const SOURCES = [
+    'https://raw.githubusercontent.com/doehm/survivoR/master/dev/json/',
+    'https://cdn.jsdelivr.net/gh/doehm/survivoR@master/dev/json/',
+  ];
+  const COMMITS_API = 'https://api.github.com/repos/doehm/survivoR/commits?path=dev/json&per_page=1';
+  const TABLES = [
+    'castaways', 'castaway_details', 'season_summary', 'episodes', 'challenge_results',
+    'vote_history', 'advantage_movement', 'advantage_details', 'journeys', 'tribe_colours',
+  ];
+  const CACHE_KEY = 'sf-data-cache-v2';
+  const TTL_MS = 3 * 60 * 60 * 1000; // re-fetch after 3 hours
+
+  let raw = null; // full tables, kept in memory for season switching
+
+  async function fetchJSON(url) {
+    const res = await fetch(url, { cache: 'no-cache' });
+    if (!res.ok) throw new Error(`${res.status} ${url}`);
+    return res.json();
+  }
+
+  async function fetchTable(name) {
+    let lastErr;
+    for (const base of SOURCES) {
+      try { return await fetchJSON(base + name + '.json'); } catch (e) { lastErr = e; }
+    }
+    throw lastErr;
+  }
+
+  async function fetchAll(onStatus) {
+    let done = 0;
+    const out = {};
+    await Promise.all(TABLES.map(async (t) => {
+      out[t] = await fetchTable(t);
+      done++;
+      onStatus && onStatus(`Downloading survivoR tables… ${done}/${TABLES.length}`);
+    }));
+    return out;
+  }
+
+  async function fetchCommit() {
+    try {
+      const j = await fetchJSON(COMMITS_API);
+      const c = j && j[0];
+      if (!c) return null;
+      return { date: c.commit.committer.date, message: c.commit.message.split('\n')[0], url: c.html_url };
+    } catch { return null; }
+  }
+
+  /* ---------- season helpers ---------- */
+  function usSeasons(r) {
+    const seen = new Map();
+    for (const c of r.castaways) {
+      if (c.version !== 'US') continue;
+      if (!seen.has(c.version_season)) seen.set(c.version_season, c.season);
+    }
+    const names = new Map(r.season_summary.filter((s) => s.version === 'US').map((s) => [s.version_season, s.season_name]));
+    return [...seen.entries()]
+      .map(([vs, season]) => ({ vs, season, name: names.get(vs) || `Survivor ${season}` }))
+      .sort((a, b) => b.season - a.season);
+  }
+
+  const today = () => new Date().toISOString().slice(0, 10);
+
+  function isIdolType(t) {
+    return /immunity idol/i.test(t || '') && !/nullifier/i.test(t || '');
+  }
+
+  /* Historical rates from recent completed seasons — used as priors for the simulator. */
+  function computePriors(r, currentSeason) {
+    const seasons = usSeasons(r)
+      .filter((s) => s.season < currentSeason)
+      .slice(0, 6)
+      .map((s) => s.vs);
+    const stats = [];
+    for (const vs of seasons) {
+      const f = (t) => r[t].filter((x) => x.version_season === vs);
+      const sum = f('season_summary')[0];
+      const cast = f('castaways');
+      if (!sum || !cast.some((c) => c.winner)) continue;
+      const eps = f('episodes');
+      const nEps = Math.max(...eps.map((e) => e.episode), 0);
+      const ch = f('challenge_results');
+      const vh = f('vote_history');
+      const merged = new Set();
+      let mergeEp = Infinity;
+      for (const x of [...ch, ...vh]) {
+        if (x.tribe_status === 'Merged') { merged.add(x.castaway_id); mergeEp = Math.min(mergeEp, x.episode); }
+      }
+      let castEps = 0;
+      for (const c of cast) castEps += c.finalist ? nEps : Math.min(c.episode || nEps, nEps);
+      const details = new Map(f('advantage_details').map((a) => [a.advantage_id, a]));
+      let idolFinds = 0, advFinds = 0;
+      for (const m of f('advantage_movement')) {
+        if (!/^Found/.test(m.event)) continue;
+        if (isIdolType(details.get(m.advantage_id)?.advantage_type)) idolFinds++; else advFinds++;
+      }
+      const rewardsPost = new Set(ch.filter((x) => x.tribe_status === 'Merged' && /Reward/.test(x.challenge_type)).map((x) => x.challenge_id)).size;
+      const rewardsPre = new Set(ch.filter((x) => x.tribe_status !== 'Merged' && /Reward/.test(x.challenge_type)).map((x) => x.challenge_id)).size;
+      const journeys = f('journeys').length;
+      stats.push({
+        nEps, mergeSize: merged.size, mergeEp: isFinite(mergeEp) ? mergeEp : null,
+        nFinalists: sum.n_finalists, castEps, idolFinds, advFinds, journeys,
+        postMergeEps: isFinite(mergeEp) ? nEps - mergeEp + 1 : 0,
+        preMergeEps: isFinite(mergeEp) ? mergeEp - 1 : nEps,
+        rewardsPost, rewardsPre,
+      });
+    }
+    const tot = (k) => stats.reduce((a, s) => a + (s[k] || 0), 0);
+    return {
+      seasonsUsed: stats.length,
+      episodes: median(stats.map((s) => s.nEps)) || 13,
+      mergeSize: Math.round(median(stats.map((s) => s.mergeSize)) || 12),
+      nFinalists: Math.round(median(stats.map((s) => s.nFinalists)) || 3),
+      idolFindRate: tot('idolFinds') / Math.max(1, tot('castEps')),
+      advFindRate: tot('advFinds') / Math.max(1, tot('castEps')),
+      journeysPerEp: tot('journeys') / Math.max(1, tot('nEps')),
+      rewardRatePost: tot('rewardsPost') / Math.max(1, tot('postMergeEps')),
+      rewardRatePre: tot('rewardsPre') / Math.max(1, tot('preMergeEps')),
+      castEps: tot('castEps'),
+      nEps: tot('nEps'),
+    };
+  }
+
+  function buildSlice(r, vs) {
+    const f = (t) => (r[t] || []).filter((x) => x.version_season === vs);
+    const sum = f('season_summary')[0] || {};
+    const details = new Map(r.castaway_details.map((d) => [d.castaway_id, d]));
+
+    // Castaways — a returnee can have several rows; the in-game / latest one wins.
+    const byId = new Map();
+    for (const c of f('castaways')) {
+      const prev = byId.get(c.castaway_id);
+      if (!prev) { byId.set(c.castaway_id, c); continue; }
+      const prevOpen = !prev.result, curOpen = !c.result;
+      if (prevOpen) continue;
+      if (curOpen || (c.order || 0) > (prev.order || 0)) byId.set(c.castaway_id, c);
+    }
+    const castaways = [...byId.values()].map((c) => {
+      const d = details.get(c.castaway_id) || {};
+      const out = !!c.result && !c.finalist;
+      return {
+        id: c.castaway_id,
+        name: c.castaway,
+        full: c.full_name,
+        last: d.last_name || (c.full_name || '').split(' ').slice(-1)[0],
+        age: c.age, city: c.city, state: c.state,
+        occupation: d.occupation, gender: d.gender,
+        tribe: c.original_tribe,
+        result: c.result || null,
+        place: c.result ? c.place : null,
+        order: c.order || null,
+        elimEp: out ? c.episode : null,
+        elimDay: out ? c.day : null,
+        jury: !!c.jury, finalist: !!c.finalist, winner: !!c.winner,
+        juryStatus: c.jury_status || null,
+      };
+    });
+    const nameToId = new Map(castaways.map((c) => [c.name.toLowerCase(), c.id]));
+    const resolve = (id, name) => {
+      if (id && byId.has(id)) return id;
+      if (!name) return null;
+      const n = name.toLowerCase();
+      if (nameToId.has(n)) return nameToId.get(n);
+      let best = null, bestD = 3;
+      for (const c of castaways) {
+        const dd = levenshtein(n, c.name);
+        if (dd < bestD) { bestD = dd; best = c.id; }
+      }
+      return bestD <= 2 ? best : null;
+    };
+
+    const todayStr = today();
+    const episodes = f('episodes')
+      .filter((e) => !e.episode_date || e.episode_date <= todayStr)
+      .map((e) => ({ ep: e.episode, title: e.episode_title, label: e.episode_label, date: e.episode_date, viewers: e.viewers, imdb: e.imdb_rating }))
+      .sort((a, b) => a.ep - b.ep);
+
+    const challenges = f('challenge_results').map((x) => ({
+      ep: x.episode, cid: x.challenge_id, type: x.challenge_type, outcome: x.outcome_type, status: x.tribe_status,
+      id: resolve(x.castaway_id, x.castaway), tribe: x.tribe, result: x.result, sitOut: !!x.sit_out,
+      won: !!x.won, wTI: !!x.won_tribal_immunity, wTR: !!x.won_tribal_reward, wTmI: !!x.won_team_immunity,
+      wTmR: !!x.won_team_reward, wII: !!x.won_individual_immunity, wIR: !!x.won_individual_reward,
+    }));
+    const votes = f('vote_history').map((x) => ({
+      ep: x.episode, status: x.tribe_status, tribe: x.tribe, id: resolve(x.castaway_id, x.castaway),
+      vote: x.vote || null, voteId: x.vote_id || null, event: x.vote_event || null, outcome: x.vote_event_outcome || null,
+      nullified: !!x.nullified, tie: !!x.tie, votedOutId: resolve(x.voted_out_id, x.voted_out), order: x.order, voteOrder: x.vote_order,
+      immunity: x.immunity || null,
+    }));
+    const advDetails = new Map(f('advantage_details').map((a) => [a.advantage_id, {
+      aid: a.advantage_id, type: a.advantage_type, idol: isIdolType(a.advantage_type), conditions: a.conditions || '', location: a.location_found || '', clue: a.clue_details || '',
+    }]));
+    const advMoves = f('advantage_movement').map((m) => ({
+      aid: m.advantage_id, seq: m.sequence_id, ep: m.episode, day: m.day, id: resolve(m.castaway_id, m.castaway), event: m.event,
+      playedFor: resolve(m.played_for_id, m.played_for), success: m.success || null, votes: m.votes_nullified || 0,
+    })).sort((a, b) => a.aid - b.aid || a.seq - b.seq);
+    const journeys = f('journeys').map((j) => ({
+      ep: j.episode, id: resolve(j.castaway_id, j.castaway), rawName: j.castaway, reward: j.reward || '', lostVote: !!j.lost_vote, event: j.event || '', game: j.game_played || '',
+    }));
+    const tribeColours = {};
+    for (const t of f('tribe_colours')) tribeColours[t.tribe] = t.tribe_colour;
+
+    const allEps = [
+      ...episodes.map((e) => e.ep), ...challenges.map((x) => x.ep), ...votes.map((x) => x.ep),
+      ...castaways.filter((c) => c.elimEp).map((c) => c.elimEp),
+    ];
+    const lastEp = allEps.length ? Math.max(...allEps) : 0;
+    for (let e = 1; e <= lastEp; e++) {
+      if (!episodes.find((x) => x.ep === e)) episodes.push({ ep: e, title: `Episode ${e}`, label: `Ep ${e}` });
+    }
+    episodes.sort((a, b) => a.ep - b.ep);
+
+    // Most recent tribe for every castaway
+    const latestTribe = {};
+    for (const x of [...challenges, ...votes].sort((a, b) => a.ep - b.ep)) {
+      if (x.id && x.tribe) latestTribe[x.id] = { tribe: x.tribe, status: x.status, ep: x.ep };
+    }
+
+    return {
+      vs,
+      season: sum.season ?? seasonNumberFromVs(vs),
+      version: 'US',
+      name: sum.season_name || `Survivor ${vs.replace(/^US0?/, '')}`,
+      location: sum.location || '',
+      country: sum.country || '',
+      premiered: sum.premiered || null,
+      ended: sum.ended || null,
+      nCast: sum.n_cast || castaways.length,
+      nFinalists: sum.n_finalists || null,
+      nJury: sum.n_jury || null,
+      finished: castaways.some((c) => c.winner),
+      castaways, episodes, challenges, votes, advMoves,
+      advDetails: [...advDetails.values()],
+      journeys, tribeColours, latestTribe, lastEp,
+      priors: computePriors(r, sum.season ?? seasonNumberFromVs(vs)),
+    };
+  }
+
+  function seasonNumberFromVs(vs) { return parseInt(vs.replace(/\D/g, ''), 10); }
+
+  /* Main entry. season: 'auto' (latest US season) or e.g. 'US49'. */
+  async function load({ season = 'auto', force = false, onStatus } = {}) {
+    const cache = store.get(CACHE_KEY, null);
+    const fresh = cache && Date.now() - cache.fetchedAt < TTL_MS;
+    const want = season === 'auto' ? cache?.latest : season;
+    if (!force && fresh && want && cache.slices?.[want] && !raw) {
+      return { slice: cache.slices[want], seasons: cache.seasons, latest: cache.latest, fetchedAt: cache.fetchedAt, commit: cache.commit, fromCache: true };
+    }
+    try {
+      if (!raw || force) {
+        onStatus && onStatus('Calling the survivoR API…');
+        const [tables, commit] = await Promise.all([fetchAll(onStatus), fetchCommit()]);
+        raw = tables;
+        raw.__commit = commit;
+        raw.__fetchedAt = Date.now();
+      }
+      onStatus && onStatus('Crunching the season…');
+      const seasons = usSeasons(raw);
+      const latest = seasons[0].vs;
+      const vs = season === 'auto' ? latest : season;
+      const slice = buildSlice(raw, vs);
+      const slices = { ...(cache?.slices || {}) };
+      slices[vs] = slice;
+      // keep at most three seasons cached to stay well inside localStorage limits
+      const keys = Object.keys(slices);
+      if (keys.length > 3) for (const k of keys.filter((k) => k !== vs && k !== latest).slice(0, keys.length - 3)) delete slices[k];
+      const next = { fetchedAt: raw.__fetchedAt, latest, seasons, slices, commit: raw.__commit };
+      if (!store.set(CACHE_KEY, next)) store.set(CACHE_KEY, { ...next, slices: { [vs]: slice } });
+      return { slice, seasons, latest, fetchedAt: raw.__fetchedAt, commit: raw.__commit, fromCache: false };
+    } catch (err) {
+      console.error(err);
+      if (cache && want && cache.slices?.[want]) {
+        return { slice: cache.slices[want], seasons: cache.seasons, latest: cache.latest, fetchedAt: cache.fetchedAt, commit: cache.commit, fromCache: true, stale: true, error: err };
+      }
+      throw err;
+    }
+  }
+
+  return { load, isIdolType, seasonNumberFromVs };
+})();
