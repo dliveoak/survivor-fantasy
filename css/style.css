@@ -356,3 +356,8 @@ fieldset.plain[disabled] .stepper button, fieldset.plain[disabled] .btn { cursor
 }
 /* iPhones zoom into any field with text under 16px; keep fields at 16px on touch screens. */
 @media (max-width: 600px) and (pointer: coarse) { input, select, textarea { font-size: 16px; } }
+.check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); cursor: pointer; white-space: nowrap; }
+.check input { width: auto; accent-color: var(--accent); }
+.heat tr.gone td.left, .heat tr.gone td.tot { opacity: .5; }
+.heat td.blank { background: transparent; }
+.heat td.left .mini-face { margin: 0; }

@@ -171,6 +171,9 @@ SF.sim = (() => {
     const tribeOf = {};
     for (const id of aliveIds) tribeOf[id] = S.latestTribe[id]?.tribe || S.castaways[idx[id]].tribe || 'Tribe';
     const rand = rng(opts.seed || 51);
+    // Final tribal: P(win) ∝ edit^beta, beta fitted on past seasons (0 = a coin flip among finalists).
+    const editBeta = opts.useEdit === false ? 0 : (S.priors?.edit?.beta || 0);
+    const ftcW = ids.map((id) => (editBeta && S.edit?.[id] ? Math.pow(S.edit[id], editBeta) : 1));
 
     // preallocated per-sim buffers
     const nC = ids.length;
@@ -292,8 +295,14 @@ SF.sim = (() => {
 
       // finale: final tribal council
       const kF = nK - 1;
-      const fin = [...alive];
-      for (let i = fin.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [fin[i], fin[j]] = [fin[j], fin[i]]; }
+      // jury order: draw 1st, then 2nd from who's left, each weighted by edit
+      const fin = [];
+      const pool = [...alive];
+      while (pool.length) {
+        const pick = pickWeighted(pool, (ci) => ftcW[ci]);
+        fin.push(pick);
+        pool.splice(pool.indexOf(pick), 1);
+      }
       const placeKeys = ['place1', 'place2', 'place3'];
       fin.forEach((ci, r) => { if (placeKeys[r]) add(ci, kF, placeKeys[r]); });
       if (fin.length < 3 && lastBootOrder.length) {
@@ -337,7 +346,7 @@ SF.sim = (() => {
     for (const id in castWin) castWin[id] /= nSims;
     for (const id in castFinal) castFinal[id] /= nSims;
     for (const id in castPts) castPts[id] /= nSims;
-    return finalize({ placeCount, totals, nSims, bnds, ranges, castWin, castFinal, castPts, teams, S, deterministic: false, remEps, sched, mergeAt, rates: R });
+    return finalize({ placeCount, totals, nSims, bnds, ranges, castWin, castFinal, castPts, teams, S, deterministic: false, remEps, sched, mergeAt, rates: R, editBeta });
   }
 
   /* Ties split the places they span equally, so rows and columns each sum to 1. */
@@ -363,7 +372,7 @@ SF.sim = (() => {
     return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
   }
 
-  function finalize({ placeCount, totals, nSims, bnds, ranges, castWin, castFinal, castPts, teams, deterministic, remEps, sched, mergeAt, rates }) {
+  function finalize({ placeCount, totals, nSims, bnds, ranges, castWin, castFinal, castPts, teams, deterministic, remEps, sched, mergeAt, rates, editBeta }) {
     const nT = teams.length;
     const res = teams.map((t, i) => {
       const probs = Array.from(placeCount[i], (v) => v / nSims);
@@ -386,7 +395,7 @@ SF.sim = (() => {
         eliminatedFromFirst: ranges[i].best > 1,
       };
     });
-    return { teams: res, castWin, castFinal, castPts, nSims, deterministic, remEps, sched, mergeAt, rates };
+    return { teams: res, castWin, castFinal, castPts, nSims, deterministic, remEps, sched, mergeAt, rates, editBeta };
   }
 
   return { run, schedule, bounds, placeRanges, rankFractions };

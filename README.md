@@ -69,6 +69,7 @@ Then open <http://localhost:8123>. If `config.js` is left empty, accounts are sw
 The **Odds & Projections** tab combines two things:
 1. **Hard bounds**: each team's maximum and minimum possible final score. Places that are mathematically locked show exactly 100%, and impossible places show exactly 0%.
 2. **A Monte Carlo simulation** of the rest of the season, 20k runs by default. It models immunity weighted by each castaway's challenge record, boots, idols, journeys, fire-making and final tribal. Base rates come from this season blended with the previous ~6 seasons.
+3. **The edit.** Confessional counts (from survivoR) give each castaway an edit score: their share of each episode's confessionals compared with the average castaway. Across past seasons, finalists with bigger edits won much more often, but the edit didn't predict who gets voted out. So the simulator uses it only at final tribal, where a finalist's chance of winning is proportional to edit^β. The site refits β from past seasons each time it loads (about 2.5). You can switch this off with "Factor in the edit" on the Odds tab.
 
 ## Files
 

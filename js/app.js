@@ -45,7 +45,7 @@
         backup: p.backup || null,
       })),
       scoring: { ...SF.scoring.defaults(), ...(L.scoring || {}) },
-      settings: { totalEpisodes: null, mergeAt: null, sims: 20000, ...(L.settings || {}) },
+      settings: { totalEpisodes: null, mergeAt: null, sims: 20000, useEdit: true, ...(L.settings || {}) },
       adjustments: (L.adjustments || []).filter(Boolean).map((a) => ({
         cid: a.cid || null, team: Number.isInteger(a.team) ? a.team : null,
         ep: Number(a.ep) || null, pts: Number(a.pts) || 0, note: a.note || '',
@@ -155,6 +155,7 @@
           sims: App.league.settings.sims || 20000,
           totalEpisodes: totalEpisodes(),
           mergeAt: App.league.settings.mergeAt || null,
+          useEdit: App.league.settings.useEdit !== false,
         });
         App.sim.ms = performance.now() - t0;
       } catch (e) { console.error(e); App.sim = null; }
@@ -378,6 +379,8 @@
     const own = owners(id);
     const simLine = App.sim && c.elimEp == null && !S.finished
       ? `<div class="row" style="margin-top:8px"><span class="chip">Win odds <b>${fmtPct(App.sim.castWin[id] || 0)}</b></span><span class="chip">Reaches final tribal <b>${fmtPct(App.sim.castFinal[id] || 0)}</b></span><span class="chip">Projected pts still to come <b>+${(App.sim.castPts[id] || 0).toFixed(1)}</b></span></div>` : '';
+    const confs = (App.S.confessionals || []).filter((x) => x.id === id);
+    const confHTML = confs.length ? `<div class="row" style="margin-top:8px"><span class="chip">Confessionals <b>${sum(confs.map((x) => x.n))}</b></span><span class="chip">Confessional time <b>${fmtSecs(sum(confs.map((x) => x.secs)))}</b></span>${App.S.edit?.[id] != null ? `<span class="chip">Edit <b>${App.S.edit[id].toFixed(2)}×</b> average</span>` : ''}</div>` : '';
     const survived = evs.filter((e) => e.key === 'episodeSurvived').length;
     $('#modal-body').innerHTML = `<div class="profile" style="--tc:${tribeColor(c)}">
       <div class="ph">${photo(c)}</div>
@@ -388,6 +391,7 @@
         <div style="margin-top:8px"><span class="status ${st.cls}">${esc(st.text)}</span>${c.juryStatus ? ` <span class="muted">· ${esc(c.juryStatus)}</span>` : ''}</div>
         <div class="row" style="margin-top:14px;align-items:baseline"><span style="font-family:var(--display);font-size:52px;line-height:1">${App.castPts[id]}</span><span class="muted">fantasy points</span></div>
         ${simLine}
+        ${confHTML}
         <div style="margin-top:10px">${chips(evs)}</div>
         <div class="muted" style="margin-top:8px">Drafted by: ${own.map((o) => `<b style="color:var(--text)">${esc(o.t.name)}</b>${o.role === 'backup' ? ' (backup)' : ''}`).join(', ') || 'nobody'}</div>
         <h4 style="margin:18px 0 6px;font-size:12px;letter-spacing:.1em;text-transform:uppercase;color:var(--text-2)">Episode log</h4>
@@ -398,6 +402,8 @@
       </div></div>`;
     $('#modal').hidden = false;
   }
+
+  const fmtSecs = (t) => (t >= 60 ? `${Math.floor(t / 60)}m ${String(Math.round(t % 60)).padStart(2, '0')}s` : `${Math.round(t)}s`);
 
   /* ================= odds ================= */
   function renderOdds() {
@@ -411,6 +417,7 @@
       ${S.finished ? '' : `<div class="row">
         <label class="field" style="flex-direction:row;align-items:center">Simulations <select id="sim-n" style="width:auto">${[5000, 20000, 50000].map((v) => `<option ${v === (L.settings.sims || 20000) ? 'selected' : ''} value="${v}">${v.toLocaleString()}</option>`).join('')}</select></label>
         <label class="field" style="flex-direction:row;align-items:center">Season length <input id="sim-eps" type="number" min="${S.lastEp + 1}" max="20" value="${totalEpisodes()}"> eps</label>
+        ${S.priors?.edit?.beta ? `<label class="check" title="Finalists with a bigger edit win more often, fitted on past seasons"><input type="checkbox" id="sim-edit" ${L.settings.useEdit !== false ? 'checked' : ''}> Factor in the edit</label>` : ''}
         <button class="btn small" id="sim-run">${App.simRunning ? 'Simulating…' : 'Re-run'}</button></div>`}</div>`;
     if (!sim) {
       el.innerHTML = head + `<div class="card empty"><svg class="flame big pulse" viewBox="0 0 32 32"><path d="M16 2c2 6 9 9 9 17a9 9 0 0 1-18 0c0-5 3-7 4-11 1 3 2 4 3 5 1-4 0-7 2-11z"/></svg><div>Simulating the rest of the season…</div></div>`;
@@ -450,7 +457,8 @@
         <details class="method"><summary>How the odds are calculated</summary>
           <ul>
             <li><b>Hard math first.</b> For each player we compute the most points they could still score (every remaining castaway they own wins every challenge, goes on a journey, and finds and plays an idol and an advantage every episode; one fire win and the finalist places are shared across their roster) and the fewest (every one of them quits or is voted out holding an idol and an advantage). If a player's floor beats everyone else's ceiling they've <b>clinched</b> — shown as exactly 100%. Places that are out of reach show exactly 0%. Outlined cells are mathematically certain.</li>
-            <li><b>Then Monte Carlo.</b> The rest of the season is played out ${sim.nSims.toLocaleString()} times: ${sim.sched.length} more episode${sim.sched.length === 1 ? '' : 's'} (${sim.sched.map((e) => `Ep ${e.ep}: ${e.boots} boot${e.boots === 1 ? '' : 's'}`).join(', ')}), individual immunity weighted by each castaway's challenge record this season, random boots among non-immune players, idols that may be played to negate votes, fire-making at final four, and a random winner at final tribal.</li>
+            <li><b>Then Monte Carlo.</b> The rest of the season is played out ${sim.nSims.toLocaleString()} times: ${sim.sched.length} more episode${sim.sched.length === 1 ? '' : 's'} (${sim.sched.map((e) => `Ep ${e.ep}: ${e.boots} boot${e.boots === 1 ? '' : 's'}`).join(', ')}), individual immunity weighted by each castaway's challenge record this season, random boots among non-immune players, idols that may be played to negate votes, fire-making at final four, and ${sim.editBeta ? '<b>a final tribal vote weighted by the edit</b>' : 'a random winner at final tribal'}.</li>
+            ${editMethodNote(sim)}
             <li>Idol/advantage find rates, journey frequency, and reward frequency blend this season's numbers with the previous ${S.priors?.seasonsUsed || 'few'} seasons in the survivoR dataset. Backups are activated inside each simulated world exactly as the league rules say.</li>
             <li>Ties split the places they span, so every row and column sums to 100%.</li>
           </ul></details>
@@ -478,6 +486,15 @@
     if (n) n.addEventListener('change', () => { App.league.settings.sims = Number(n.value); saveLeague(); runSim(); });
     if (eps) eps.addEventListener('change', () => { App.league.settings.totalEpisodes = Number(eps.value) || null; saveLeague(); runSim(); });
     if (run) run.addEventListener('click', () => runSim());
+    const ed = $('#sim-edit');
+    if (ed) ed.addEventListener('change', () => { App.league.settings.useEdit = ed.checked; saveLeague(); runSim(); });
+  }
+
+  function editMethodNote(sim) {
+    const E = App.S.priors?.edit;
+    if (!E?.beta) return '';
+    if (!sim.editBeta) return `<li><b>The edit is switched off.</b> Tick "Factor in the edit" to weight final tribal by confessionals.</li>`;
+    return `<li><b>The edit.</b> Each castaway's edit is their confessional count each episode divided by the episode's average (1.0× = an average edit), averaged over the season so far. Across the last ${E.seasons} seasons, finalists with a bigger edit won far more often, while the edit said nothing about who'd be voted out next. So the edit is used only at final tribal: a finalist's chance of winning is proportional to edit<sup>${E.beta.toFixed(1)}</sup> (the power is fitted on those past seasons). A finalist with a 2× edit beats one with a 1× edit about ${Math.round(100 * Math.pow(2, E.beta) / (1 + Math.pow(2, E.beta)))}% of the time.</li>`;
   }
 
   /* ================= analytics ================= */
@@ -491,11 +508,12 @@
         <div class="card"><h2>Where the Points Come From</h2><div class="sub">Each player's total split by scoring category (penalties left of zero)</div><div class="chart" id="ch-cats"></div></div>
         <div class="card"><h2>Fantasy MVPs</h2><div class="sub">Top castaways by fantasy points, regardless of who drafted them</div><div class="chart" id="ch-top" style="margin-top:8px"></div></div>
       </div>
-      <div class="card" style="margin-top:20px"><h2>Episode by Episode</h2><div class="sub">Points each player scored in each episode — darker blue is a bigger week</div><div class="scroll-x" id="ch-heat" style="margin-top:10px"></div></div>
+      <div class="card" style="margin-top:20px"><h2>Episode by Episode</h2><div class="sub">Points each player scored in each episode — brighter blue is a bigger week</div><div class="scroll-x" id="ch-heat" style="margin-top:10px"></div></div>
       <div class="grid-2" style="margin-top:20px">
         <div class="card"><h2>Season Superlatives</h2><div class="sub">Category leaders among all castaways</div><div id="superlatives" class="scroll-x" style="margin-top:10px"></div></div>
         <div class="card"><h2>Draft Report Card</h2><div class="sub">How each player's picks have paid off</div><div id="draft" class="scroll-x" style="margin-top:10px"></div></div>
-      </div>`;
+      </div>
+      <div id="edit-section"></div>`;
 
     const eps = Array.from({ length: S.lastEp + 1 }, (_, i) => i);
     SF.charts.line($('#ch-race'), {
@@ -555,6 +573,8 @@
         return pen.length ? `<tr><td><b>Costliest blunder</b><div class="muted">${pen[0][1]} pts in penalties</div></td><td><span class="mini-face">${photo(pen[0][0])}${esc(pen[0][0].name)}</span></td></tr>` : '';
       })()}</tbody></table>`;
 
+    renderEdit();
+
     // draft report card
     $('#draft').innerHTML = `<table class="tbl"><thead><tr><th>Player</th><th>Best pick</th><th>Worst pick</th><th class="num">Alive</th></tr></thead><tbody>
       ${[...App.teams].sort((a, b) => b.result.total - a.result.total).map((t) => {
@@ -565,6 +585,65 @@
         const face = (x) => x ? `<span class="mini-face">${photo(byId(x.cid))}${esc(byId(x.cid).name)} <span class="muted">${x.pts}</span></span>` : '—';
         return `<tr><td><span class="swatch" style="--c:${t.color};margin-right:6px"></span><b>${esc(t.name)}</b></td><td>${face(best)}</td><td>${face(worst)}</td><td class="num">${alive}/4</td></tr>`;
       }).join('')}</tbody></table>`;
+  }
+
+  /* The edit: who the show gives confessionals to. */
+  function renderEdit() {
+    const S = App.S, box = $('#edit-section');
+    if (!box) return;
+    if (!S.confessionals?.length) {
+      box.innerHTML = `<div class="card" style="margin-top:20px"><h2>The Edit</h2><div class="sub">No confessional counts for this season in the survivoR dataset yet.</div></div>`;
+      return;
+    }
+    const eps = Array.from({ length: S.confThrough }, (_, i) => i + 1);
+    const conf = new Map(S.confessionals.map((x) => [`${x.id}|${x.ep}`, x]));
+    const total = (id) => sum(S.confessionals.filter((x) => x.id === id).map((x) => x.n));
+    const alive = (c) => App.ctx.alive.has(c.id) || c.finalist;
+    const rows = [...S.castaways].sort((a, b) =>
+      (alive(b) - alive(a)) || (alive(a) ? (S.edit[b.id] || 0) - (S.edit[a.id] || 0) : (b.elimEp || 0) - (a.elimEp || 0)));
+    const lag = S.confThrough < S.lastEp ? ` Episode ${S.confThrough + 1}${S.lastEp > S.confThrough + 1 ? `–${S.lastEp}` : ''} isn't in the confessional data yet.` : '';
+    box.innerHTML = `
+      <div class="card" style="margin-top:20px"><h2>The Edit</h2>
+        <div class="sub">Confessionals per episode. Brighter blue = a bigger share of that episode's confessionals than the average castaway. "Edit" is that share averaged over the season (1.0× = average).${lag}</div>
+        <div class="scroll-x" id="ch-edit" style="margin-top:10px"><table class="heat"><thead><tr><th></th>${eps.map((e) => `<th>E${e}</th>`).join('')}<th>Total</th><th>Edit</th></tr></thead><tbody>
+        ${rows.map((c) => {
+          const own = owners(c.id).map((o) => o.t.name).join(', ');
+          return `<tr class="${alive(c) ? '' : 'gone'}"><td class="left"><span class="mini-face" data-cast="${c.id}" style="cursor:pointer">${photo(c)}${esc(c.name)}</span>${own ? ` <span class="muted" style="font-weight:500">${esc(own)}</span>` : ''}</td>
+          ${eps.map((e) => {
+            const x = conf.get(`${c.id}|${e}`);
+            if (!x) return `<td class="blank"></td>`;
+            const sh = S.editShare[`${c.id}|${e}`] ?? 0;
+            const p = Math.min(1, sh / 2.5);
+            return `<td style="background:${SF.charts.seqColor(p)};color:${p > 0.5 ? '#fff' : 'var(--text)'}" data-tip="${esc(`<div class='tt-title'>${esc(c.name)} · Episode ${e}</div><div class='tt-row'>Confessionals<b>${x.n}</b></div><div class='tt-row'>Time on camera${x.modeled ? ' (est.)' : ''}<b>${fmtSecs(x.secs)}</b></div><div class='tt-row'>vs. average castaway<b>${sh.toFixed(2)}×</b></div>`)}">${x.n}</td>`;
+          }).join('')}
+          <td class="tot"><b>${total(c.id)}</b></td><td class="tot"><b>${(S.edit[c.id] ?? 1).toFixed(2)}×</b></td></tr>`;
+        }).join('')}</tbody></table></div>
+      </div>
+      <div class="grid-2" style="margin-top:20px">
+        <div class="card"><h2>Edit by Team</h2><div class="sub">Confessionals by the castaways each player owns (starters, plus the backup once active)</div><div class="chart" id="ch-edit-team" style="margin-top:12px"></div></div>
+        <div class="card"><h2>The Winner's Edit</h2><div class="sub">Remaining castaways by edit. Past winners usually had one of the biggest edits${App.sim?.editBeta ? ', so it feeds the win odds' : ''}.</div><div class="chart" id="ch-edit-alive" style="margin-top:12px"></div></div>
+      </div>`;
+    SF.charts.bindTips($('#ch-edit'));
+    const teamConf = App.teams.map((t) => {
+      let n = 0;
+      for (const x of S.confessionals) {
+        if ((t.picks || []).includes(x.id)) n += x.n;
+        else if (x.id === t.backup && t.result.activeFrom != null && x.ep >= t.result.activeFrom) n += x.n;
+      }
+      return { t, n };
+    }).sort((a, b) => b.n - a.n);
+    SF.charts.bars($('#ch-edit-team'), {
+      rows: teamConf.map(({ t, n }) => ({ label: t.name, value: n, color: t.color })),
+      valueFmt: (v) => String(v),
+    });
+    const remaining = S.castaways.filter((c) => App.ctx.alive.has(c.id)).sort((a, b) => (S.edit[b.id] || 0) - (S.edit[a.id] || 0));
+    SF.charts.bars($('#ch-edit-alive'), {
+      rows: remaining.map((c) => ({
+        label: c.name, img: photo(c), value: S.edit[c.id] || 0, onclick: c.id,
+        sub: App.sim ? `${fmtPct(App.sim.castWin[c.id] || 0)} to win` : '',
+      })),
+      valueFmt: (v) => v.toFixed(2) + '×', color: SF.charts.SERIES[3],
+    });
   }
 
   /* ================= episode log ================= */

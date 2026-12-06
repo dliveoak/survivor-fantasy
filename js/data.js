@@ -12,7 +12,8 @@ SF.data = (() => {
     'castaways', 'castaway_details', 'season_summary', 'episodes', 'challenge_results',
     'vote_history', 'advantage_movement', 'advantage_details', 'journeys', 'tribe_colours',
   ];
-  const CACHE_KEY = 'sf-data-cache-v2';
+  const OPTIONAL = ['confessionals']; // nice to have: the site still works if these fail to load
+  const CACHE_KEY = 'sf-data-cache-v3';
   const TTL_MS = 3 * 60 * 60 * 1000; // re-fetch after 3 hours
 
   let raw = null; // full tables, kept in memory for season switching
@@ -34,11 +35,15 @@ SF.data = (() => {
   async function fetchAll(onStatus) {
     let done = 0;
     const out = {};
-    await Promise.all(TABLES.map(async (t) => {
-      out[t] = await fetchTable(t);
-      done++;
-      onStatus && onStatus(`Downloading survivoR tables… ${done}/${TABLES.length}`);
-    }));
+    const n = TABLES.length + OPTIONAL.length;
+    const tick = () => { done++; onStatus && onStatus(`Downloading survivoR tables… ${done}/${n}`); };
+    await Promise.all([
+      ...TABLES.map(async (t) => { out[t] = await fetchTable(t); tick(); }),
+      ...OPTIONAL.map(async (t) => {
+        try { out[t] = await fetchTable(t); } catch (e) { console.warn('optional table failed', t, e); out[t] = []; }
+        tick();
+      }),
+    ]);
     return out;
   }
 
@@ -68,6 +73,57 @@ SF.data = (() => {
 
   function isIdolType(t) {
     return /immunity idol/i.test(t || '') && !/nullifier/i.test(t || '');
+  }
+
+  /* ---------- the edit (confessionals) ----------
+   * A castaway's "edit share" in an episode is their confessional count divided by the average
+   * count of everyone still in the game that episode (1.0 = an average edit). Their season edit is
+   * the mean of those shares, pulled toward 1.0 by two pseudo-episodes so one big episode can't dominate. */
+  const EDIT_SHRINK = 2;
+  function editShares(rows) {
+    const byEp = new Map();
+    for (const x of rows) {
+      if (!byEp.has(x.ep)) byEp.set(x.ep, []);
+      byEp.get(x.ep).push(x);
+    }
+    const share = new Map(); // `${id}|${ep}` -> share
+    for (const [ep, list] of byEp) {
+      const mean = list.reduce((a, x) => a + (x.n || 0), 0) / list.length;
+      for (const x of list) share.set(`${x.id}|${ep}`, mean > 0 ? (x.n || 0) / mean : 1);
+    }
+    return share;
+  }
+  function editThrough(share, id, ep) {
+    let s = 0, k = 0;
+    for (let e = 1; e <= ep; e++) { const v = share.get(`${id}|${e}`); if (v != null) { s += v; k++; } }
+    return (s + EDIT_SHRINK) / (k + EDIT_SHRINK);
+  }
+
+  /* How strongly the edit predicts the winner at final tribal, fitted on past seasons:
+   * P(finalist wins) ∝ edit^beta, beta by maximum likelihood. (The edit was checked against boots
+   * too and predicts nothing there, so the simulator only uses it at final tribal.) */
+  function fitEditBeta(r, currentSeason) {
+    if (!r.confessionals?.length) return { beta: 0, seasons: 0 };
+    const cases = [];
+    for (const s of usSeasons(r).filter((s) => s.season < currentSeason).slice(0, 25)) {
+      const rows = r.confessionals.filter((x) => x.version_season === s.vs)
+        .map((x) => ({ id: x.castaway_id, ep: x.episode, n: x.confessional_count }));
+      if (!rows.length) continue;
+      const fin = r.castaways.filter((c) => c.version_season === s.vs && c.finalist);
+      const wi = fin.findIndex((c) => c.winner);
+      if (fin.length < 2 || wi < 0) continue;
+      const last = Math.max(...rows.map((x) => x.ep));
+      const share = editShares(rows);
+      cases.push({ ed: fin.map((c) => editThrough(share, c.castaway_id, last - 1)), wi });
+    }
+    if (cases.length < 8) return { beta: 0, seasons: cases.length };
+    const ll = (b) => cases.reduce((a, { ed, wi }) => {
+      const w = ed.map((x) => Math.pow(x, b));
+      return a + Math.log(w[wi] / w.reduce((p, q) => p + q, 0));
+    }, 0);
+    let best = 0, bestLL = ll(0);
+    for (let b = 0.1; b <= 3.001; b += 0.1) { const v = ll(b); if (v > bestLL) { bestLL = v; best = b; } }
+    return { beta: Math.round(best * 10) / 10, seasons: cases.length, gain: bestLL - ll(0) };
   }
 
   /* Historical rates from recent completed seasons — used as priors for the simulator. */
@@ -202,6 +258,17 @@ SF.data = (() => {
     const journeys = f('journeys').map((j) => ({
       ep: j.episode, id: resolve(j.castaway_id, j.castaway), rawName: j.castaway, reward: j.reward || '', lostVote: !!j.lost_vote, event: j.event || '', game: j.game_played || '',
     }));
+    const confessionals = f('confessionals')
+      .map((x) => ({ ep: x.episode, id: resolve(x.castaway_id, x.castaway), n: x.confessional_count || 0, secs: x.confessional_time || 0, modeled: !!x.time_modeled }))
+      .filter((x) => x.id);
+    const share = editShares(confessionals);
+    const confEps = [...new Set(confessionals.map((x) => x.ep))].sort((a, b) => a - b);
+    const confThrough = confEps.length ? confEps[confEps.length - 1] : 0;
+    const edit = {};
+    if (confessionals.length) for (const c of castaways) edit[c.id] = editThrough(share, c.id, confThrough);
+    const editShare = {}; // per-episode share, for charts
+    for (const [k, v] of share) editShare[k] = Math.round(v * 100) / 100;
+
     const tribeColours = {};
     for (const t of f('tribe_colours')) tribeColours[t.tribe] = t.tribe_colour;
 
@@ -237,7 +304,8 @@ SF.data = (() => {
       castaways, episodes, challenges, votes, advMoves,
       advDetails: [...advDetails.values()],
       journeys, tribeColours, latestTribe, lastEp,
-      priors: computePriors(r, sum.season ?? seasonNumberFromVs(vs)),
+      confessionals, confThrough, edit, editShare,
+      priors: { ...computePriors(r, sum.season ?? seasonNumberFromVs(vs)), edit: fitEditBeta(r, sum.season ?? seasonNumberFromVs(vs)) },
     };
   }
 
