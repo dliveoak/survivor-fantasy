@@ -6,4 +6,7 @@
 window.SF_CONFIG = {
   supabaseUrl: 'https://ohmfiuxhermjsktkacsc.supabase.co',
   supabaseAnonKey: 'sb_publishable_uW40BYqv_Tqktoo0BieFwQ_RV0aUO-Y',
+  // Backup season data, kept fresh by .github/workflows/backup-data.yml. Read from GitHub directly so
+  // it's current even before GitHub Pages redeploys. (Falls back to the copy served with the site.)
+  backupDataUrl: 'https://raw.githubusercontent.com/dliveoak/survivor-fantasy/main/data/backup-latest.json',
 };

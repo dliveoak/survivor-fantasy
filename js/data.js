@@ -13,10 +13,58 @@ SF.data = (() => {
     'vote_history', 'advantage_movement', 'advantage_details', 'journeys', 'tribe_colours',
   ];
   const OPTIONAL = ['confessionals']; // nice to have: the site still works if these fail to load
-  const CACHE_KEY = 'sf-data-cache-v4';
+  const CACHE_KEY = 'sf-data-cache-v5';
   const TTL_MS = 3 * 60 * 60 * 1000; // re-fetch after 3 hours
 
   let raw = null; // full tables, kept in memory for season switching
+
+  /* ---------- backup source ----------
+   * survivoR is updated by one volunteer and sometimes stalls. When its last update is over
+   * STALE_DAYS old, the site also reads data/backup-latest.json: the same tables for the newest
+   * seasons, built from the Survivor Stats DB spreadsheet by .github/workflows/backup-data.yml.
+   * Seasons where the backup has more episodes replace survivoR's rows for those seasons. */
+  const STALE_DAYS = 10;
+  const BACKUP_URLS = [window.SF_CONFIG?.backupDataUrl, 'data/backup-latest.json'].filter(Boolean);
+
+  const maxEp = (rows, vs) => rows.reduce((m, x) => (x.version_season === vs && Number.isFinite(+x.episode) ? Math.max(m, +x.episode) : m), 0);
+  const seasonEp = (r, vs) => Math.max(maxEp(r.vote_history, vs), maxEp(r.challenge_results, vs), maxEp(r.confessionals || [], vs));
+
+  function lastUpdateMs(r) {
+    if (r.__commit?.date) return Date.parse(r.__commit.date);
+    // GitHub's API unavailable: go by the newest aired episode survivoR has for its latest season
+    const latest = usSeasons(r)[0]?.vs;
+    const dates = r.episodes.filter((e) => e.version_season === latest && seasonEp(r, latest) >= +e.episode).map((e) => e.episode_date).filter(Boolean).sort();
+    return dates.length ? Date.parse(dates[dates.length - 1]) : Date.now();
+  }
+
+  async function applyBackup(r, onStatus) {
+    const ageDays = (Date.now() - lastUpdateMs(r)) / 86400000;
+    if (!(ageDays > STALE_DAYS)) return null;
+    onStatus && onStatus(`survivoR hasn't updated in ${Math.floor(ageDays)} days · checking the backup source…`);
+    let b = null;
+    for (const url of BACKUP_URLS) {
+      try { b = await fetchJSON(url); if (b?.tables) break; } catch (e) { console.warn('backup source unavailable', url, e); }
+    }
+    if (!b?.tables) return { used: false, ageDays, error: 'Backup source unavailable' };
+    const replace = (b.seasons || []).filter((vs) => (b.latestEpisode?.[vs] || 0) > seasonEp(r, vs));
+    if (!replace.length) return { used: false, ageDays, name: b.source, checked: true };
+    const rs = new Set(replace);
+    const survivorThrough = Object.fromEntries(replace.map((vs) => [vs, seasonEp(r, vs)]));
+    for (const [t, rows] of Object.entries(b.tables)) {
+      if (!r[t]) continue;
+      if (t === 'castaway_details') {
+        const ids = new Set(rows.map((x) => x.castaway_id));
+        r[t] = r[t].filter((x) => !ids.has(x.castaway_id)).concat(rows);
+      } else {
+        r[t] = r[t].filter((x) => !rs.has(x.version_season)).concat(rows.filter((x) => rs.has(x.version_season)));
+      }
+    }
+    return {
+      used: true, ageDays, name: b.source || 'Survivor Stats DB', url: b.url, lastModified: b.lastModified,
+      seasons: replace, through: Object.fromEntries(replace.map((vs) => [vs, b.latestEpisode[vs]])),
+      survivorThrough,
+    };
+  }
 
   async function fetchJSON(url) {
     const res = await fetch(url, { cache: 'no-cache' });
@@ -423,7 +471,7 @@ SF.data = (() => {
     const fresh = cache && Date.now() - cache.fetchedAt < TTL_MS;
     const want = season === 'auto' ? cache?.latest : season;
     if (!force && fresh && want && cache.slices?.[want] && !raw) {
-      return { slice: cache.slices[want], seasons: cache.seasons, latest: cache.latest, fetchedAt: cache.fetchedAt, commit: cache.commit, fromCache: true };
+      return { slice: cache.slices[want], seasons: cache.seasons, latest: cache.latest, fetchedAt: cache.fetchedAt, commit: cache.commit, source: cache.source, fromCache: true };
     }
     try {
       if (!raw || force) {
@@ -432,6 +480,7 @@ SF.data = (() => {
         raw = tables;
         raw.__commit = commit;
         raw.__fetchedAt = Date.now();
+        raw.__source = await applyBackup(raw, onStatus).catch((e) => { console.error(e); return null; });
       }
       onStatus && onStatus('Crunching the season…');
       const seasons = usSeasons(raw);
@@ -443,13 +492,13 @@ SF.data = (() => {
       // keep at most three seasons cached to stay well inside localStorage limits
       const keys = Object.keys(slices);
       if (keys.length > 3) for (const k of keys.filter((k) => k !== vs && k !== latest).slice(0, keys.length - 3)) delete slices[k];
-      const next = { fetchedAt: raw.__fetchedAt, latest, seasons, slices, commit: raw.__commit };
+      const next = { fetchedAt: raw.__fetchedAt, latest, seasons, slices, commit: raw.__commit, source: raw.__source };
       if (!store.set(CACHE_KEY, next)) store.set(CACHE_KEY, { ...next, slices: { [vs]: slice } });
-      return { slice, seasons, latest, fetchedAt: raw.__fetchedAt, commit: raw.__commit, fromCache: false };
+      return { slice, seasons, latest, fetchedAt: raw.__fetchedAt, commit: raw.__commit, source: raw.__source, fromCache: false };
     } catch (err) {
       console.error(err);
       if (cache && want && cache.slices?.[want]) {
-        return { slice: cache.slices[want], seasons: cache.seasons, latest: cache.latest, fetchedAt: cache.fetchedAt, commit: cache.commit, fromCache: true, stale: true, error: err };
+        return { slice: cache.slices[want], seasons: cache.seasons, latest: cache.latest, fetchedAt: cache.fetchedAt, commit: cache.commit, source: cache.source, fromCache: true, stale: true, error: err };
       }
       throw err;
     }

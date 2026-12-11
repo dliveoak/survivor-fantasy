@@ -48,6 +48,14 @@ To update the site later, commit and push in GitHub Desktop, and Pages redeploys
 
 ---
 
+## Backup data source
+
+survivoR is updated by one volunteer and sometimes falls behind. If its last update is **more than 10 days old**, the site also reads `data/backup-latest.json`. That file has the same tables for the two newest seasons, built from the [Survivor Stats DB](https://survivorstatsdb.com/download) spreadsheet. For any season where the backup has more episodes, its rows replace survivoR's, and the header badge says so. Once survivoR catches up, the site switches back automatically.
+
+The spreadsheet can't be read straight from the browser (its server blocks other sites), so a GitHub Action rebuilds the file instead: [`.github/workflows/backup-data.yml`](.github/workflows/backup-data.yml) runs [`scripts/build_backup_data.py`](scripts/build_backup_data.py) every 6 hours and commits the file only when the spreadsheet has changed. To run it right away, go to the repo's **Actions** tab → **Update backup season data** → **Run workflow**.
+
+Because the Action commits to `main`, click **Fetch origin / Pull** in GitHub Desktop before pushing your own changes.
+
 ## Run it on your computer
 
 ```
@@ -79,7 +87,9 @@ The **Odds & Projections** tab combines two things:
 | `config.js` | Supabase URL and anon key (blank = accounts off) |
 | `supabase/schema.sql` | Database table and security rules |
 | `js/cloud.js` | Sign-in and league save, load and delete |
-| `js/data.js` | Fetches the survivoR tables and builds one season's slice, plus priors from past seasons |
+| `js/data.js` | Fetches the survivoR tables (plus the backup source when survivoR is stale) and builds one season's slice, plus priors from past seasons |
+| `scripts/build_backup_data.py` | Converts the Survivor Stats DB spreadsheet into `data/backup-latest.json` |
+| `.github/workflows/backup-data.yml` | Runs that script every 6 hours and commits changes |
 | `js/photos.js` | Looks up castaway photos (Survivor Wiki API) with fallbacks |
 | `js/scoring.js` | Turns raw tables into scoring events, then scores teams and applies the backup rule |
 | `js/sim.js` | Score bounds, place ranges and the Monte Carlo simulator |

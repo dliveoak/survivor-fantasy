@@ -361,3 +361,5 @@ fieldset.plain[disabled] .stepper button, fieldset.plain[disabled] .btn { cursor
 .heat tr.gone td.left, .heat tr.gone td.tot { opacity: .5; }
 .heat td.blank { background: transparent; }
 .heat td.left .mini-face { margin: 0; }
+.badge.backup .dot { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+.badge a { color: var(--text); }

@@ -216,8 +216,13 @@
       : `Through Episode ${S.lastEp}${ep?.title ? ` · “${esc(ep.title)}”` : ''}${ep?.date ? ' · ' + fmtDate(ep.date) : ''} · <b>${left}</b> of ${S.castaways.length} castaways remain`;
     const m = App.meta;
     const upd = m.commit ? `updated ${fmtDate(m.commit.date)}${m.commit.message ? ' (' + esc(m.commit.message.slice(0, 40)) + ')' : ''}` : `fetched ${new Date(m.fetchedAt).toLocaleString()}`;
-    $('#data-badge').className = 'badge' + (m.stale ? ' warn' : '');
-    $('#data-badge').innerHTML = `<span class="dot"></span>${m.stale ? 'Offline — cached data' : 'Live survivoR data'} · ${upd}`;
+    const B = m.source;
+    const onBackup = B?.used && B.seasons?.includes(S.vs);
+    $('#data-badge').className = 'badge' + (m.stale ? ' warn' : onBackup ? ' backup' : '');
+    $('#data-badge').innerHTML = onBackup
+      ? `<span class="dot"></span>Backup data: <a href="${esc(B.url || 'https://survivorstatsdb.com/download')}" target="_blank" rel="noopener">${esc(B.name)}</a> · through Ep ${B.through[S.vs]} · survivoR stuck at Ep ${B.survivorThrough[S.vs]} (last updated ${m.commit ? fmtDate(m.commit.date) : Math.floor(B.ageDays) + ' days ago'})`
+      : `<span class="dot"></span>${m.stale ? 'Offline — cached data' : 'Live survivoR data'} · ${upd}`;
+    $('#data-badge').title = onBackup ? `survivoR hasn't been updated in ${Math.floor(B.ageDays)} days, so this season's data comes from the Survivor Stats DB spreadsheet until survivoR catches up.` : '';
     const acct = $('#account-chip');
     if (acct) {
       acct.hidden = !SF.cloud.enabled;
@@ -1202,7 +1207,7 @@
       const c = e.target.closest('[data-cast]') || e.target.closest('.hbar[data-click]');
       if (c) openCastaway(c.dataset.cast || c.dataset.click);
     });
-    window.addEventListener('resize', debounce(() => { if (['analytics'].includes(App.tab)) renderActive(); renderHeader && App.S && renderHeader(); }, 200));
+    window.addEventListener('resize', debounce(() => { if (['analytics'].includes(App.tab)) renderActive(); App.S && App.ctx && renderHeader(); }, 200));
 
     // Keep only the tab bar pinned when scrolling: the header slides up by its own height minus the tabs.
     const pinTabs = () => { const h = document.querySelector('.hero'); if (h) h.style.top = `-${h.offsetHeight - $('#tabs').offsetHeight}px`; };

@@ -1,0 +1,44 @@
+# Keeps data/backup-latest.json in step with the Survivor Stats DB spreadsheet.
+# The site only uses it when survivoR hasn't been updated for over 10 days (see js/data.js).
+name: Update backup season data
+
+on:
+  schedule:
+    - cron: "23 */6 * * *" # every 6 hours
+  workflow_dispatch: # "Run workflow" button on the Actions tab
+
+permissions:
+  contents: write
+
+concurrency:
+  group: backup-data
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: pip install "openpyxl==3.1.5" "defusedxml==0.7.1"
+
+      - name: Build backup file
+        run: python -I scripts/build_backup_data.py
+
+      - name: Commit if it changed
+        run: |
+          if git diff --quiet -- data/backup-latest.json && [ -z "$(git ls-files --others --exclude-standard data/backup-latest.json)" ]; then
+            echo "No change."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/backup-latest.json
+          git commit -m "Update backup season data"
+          git push
